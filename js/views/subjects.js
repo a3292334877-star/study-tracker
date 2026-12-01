@@ -1,7 +1,7 @@
 /* 科目视图：按科目看「学了什么」 */
 import {
   getState, addSubject, updateSubject, removeSubject, archiveSubject, mergeSubjects,
-  COLORS, EMOJIS, lastNDays, activeSubjects, archivedSubjects,
+  COLORS, EMOJIS, lastNDays,
 } from '../store.js';
 import {
   esc, fmtMin, fmtMinShort, dateKey, openSheet, closeSheet, toast, haptic, confirmSheet,
@@ -9,18 +9,30 @@ import {
 import { openRecordSheet } from '../sheets.js';
 import { recordItem } from './log.js';
 
-function weekStats(subjectId) {
-  const keys = new Set(lastNDays(7).map((d) => d.key));
-  const list = getState().sessions.filter(
-    (s) => s.subjectId === subjectId && keys.has(dateKey(new Date(s.end))),
-  );
-  return { min: list.reduce((sum, s) => sum + s.minutes, 0), count: list.length };
-}
-
 function sessionsOf(subjectId) {
   return getState().sessions
     .filter((s) => s.subjectId === subjectId)
     .sort((a, b) => b.end - a.end);
+}
+
+function sessionStats(sessions) {
+  const weekKeys = new Set(lastNDays(7).map((d) => d.key));
+  const bySubject = new Map();
+  for (const session of sessions) {
+    let stats = bySubject.get(session.subjectId);
+    if (!stats) {
+      stats = { totalMin: 0, count: 0, weekMin: 0, weekCount: 0, last: null };
+      bySubject.set(session.subjectId, stats);
+    }
+    stats.totalMin += session.minutes;
+    stats.count += 1;
+    if (!stats.last || session.end > stats.last.end) stats.last = session;
+    if (weekKeys.has(dateKey(new Date(session.end)))) {
+      stats.weekMin += session.minutes;
+      stats.weekCount += 1;
+    }
+  }
+  return bySubject;
 }
 
 function subjectRow(r, archived) {
@@ -44,17 +56,10 @@ function subjectRow(r, archived) {
 
 export function renderSubjects(ctx) {
   const state = getState();
+  const statsById = sessionStats(state.sessions);
   const build = (s) => {
-    const all = sessionsOf(s.id);
-    const week = weekStats(s.id);
-    return {
-      ...s,
-      week: week.min,
-      weekCount: week.count,
-      total: all.reduce((sum, x) => sum + x.minutes, 0),
-      count: all.length,
-      last: all[0] || null,
-    };
+    const stats = statsById.get(s.id) || { totalMin: 0, count: 0, weekMin: 0, weekCount: 0, last: null };
+    return { ...s, week: stats.weekMin, weekCount: stats.weekCount, total: stats.totalMin, count: stats.count, last: stats.last };
   };
   const allRows = state.subjects.map(build);
   const rows = allRows.filter((r) => !r.archived);
@@ -65,6 +70,7 @@ export function renderSubjects(ctx) {
   const weekTotal = rows.reduce((sum, r) => sum + r.week, 0);
   const goalRows = rows.filter((r) => (r.goalMinWeek || 0) > 0);
   const goalDone = goalRows.filter((r) => r.week >= r.goalMinWeek).length;
+  let removeRootListener = null;
 
   const html = `
     <section class="card fade-in">
@@ -234,7 +240,8 @@ export function renderSubjects(ctx) {
           if (!target) return;
           const ok = await confirmSheet({
             title: '合并到「' + target.name + '」？',
-            desc: '「' + source.name + '」的 ' + recordCount + ' 条记录会移到「' + target.name + '」，合并后「' + source.name + '」不再存在。',
+            desc: '「' + source.name + '」的 ' + recordCount + ' 条记录会移到「' + target.name + '」，合并后「' + source.name + '」不再存在。'
+              + (target.archived ? '注意：目标科目已归档，合并后这些记录会保留在归档科目下。' : ''),
             okText: '合并',
             danger: true,
           });
@@ -253,7 +260,8 @@ export function renderSubjects(ctx) {
   function openDetail(subject) {
     const all = sessionsOf(subject.id);
     const totalMin = all.reduce((sum, s) => sum + s.minutes, 0);
-    const weekMin = weekStats(subject.id).min;
+    const weekKeys = new Set(lastNDays(7).map((d) => d.key));
+    const weekMin = all.reduce((sum, s) => sum + (weekKeys.has(dateKey(new Date(s.end))) ? s.minutes : 0), 0);
     const days = new Set(all.map((s) => dateKey(new Date(s.end)))).size;
     const recent = all.slice(0, 10);
     const total = fmtMin(totalMin);
@@ -298,16 +306,26 @@ export function renderSubjects(ctx) {
   }
 
   function mount(root) {
-    root.querySelectorAll('[data-act="add"]').forEach((el) => {
-      el.addEventListener('click', () => { haptic(); openEditor(null); });
-    });
-    root.querySelectorAll('[data-subject]').forEach((row) => {
-      row.addEventListener('click', () => {
-        const subject = getState().subjects.find((s) => s.id === row.dataset.subject);
-        if (subject) openDetail(subject);
-      });
-    });
+    const handler = (event) => {
+      if (event.target.closest('[data-act="add"]')) {
+        haptic();
+        openEditor(null);
+        return;
+      }
+      const row = event.target.closest('[data-subject]');
+      if (!row) return;
+      const subject = getState().subjects.find((s) => s.id === row.dataset.subject);
+      if (subject) openDetail(subject);
+    };
+    root.addEventListener('click', handler);
+    removeRootListener = () => root.removeEventListener('click', handler);
   }
 
-  return { title: '科目', sub: `${state.subjects.length} 个科目`, html, mount };
+  return {
+    title: '科目',
+    sub: `${state.subjects.length} 个科目`,
+    html,
+    mount,
+    cleanup: () => { if (removeRootListener) { removeRootListener(); removeRootListener = null; } },
+  };
 }

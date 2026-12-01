@@ -3,7 +3,7 @@
    v1.4：标签输入、常用模板一键记、删除后可撤销 */
 import {
   getState, getSubject, getSession, updateSession, removeSession, restoreSession,
-  addSession, activeSubjects, getTemplates, addTemplate, touchTemplate, normTags,
+  addSession, getTemplates, addTemplate, touchTemplate, normTags,
 } from './store.js';
 import {
   esc, fmtMinShort, hhmm, dateKey, relativeDay, parseKey,
@@ -20,7 +20,9 @@ let undoEl = null;
 let undoTimer = 0;
 
 function onUndoKeydown(e) {
-  if (e.key === 'Escape') clearUndoBar();
+  if (e.key !== 'Escape' || isSheetOpen()) return;
+  e.preventDefault();
+  clearUndoBar();
 }
 
 function clearUndoBar() {
@@ -76,6 +78,32 @@ function tplHTML() {
   }).join('');
 }
 
+function onAction(sheet, action, handler) {
+  const button = sheet.querySelector(`[data-act="${action}"]`);
+  if (button) button.addEventListener('click', handler);
+  return button;
+}
+
+function readMinutes(input) {
+  const raw = input.value.trim();
+  if (raw === '') return 0;
+  const value = Number(raw);
+  return Number.isFinite(value) ? Math.min(720, Math.max(0, Math.round(value))) : 0;
+}
+
+function focusSheetField(input) {
+  setTimeout(() => {
+    if (input?.isConnected && isSheetOpen()) input.focus({ preventScroll: true });
+  }, 160);
+}
+
+function validDayKey(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))) return null;
+  const key = String(value);
+  const date = parseKey(key);
+  return !Number.isNaN(date.getTime()) && dateKey(date) === key ? key : null;
+}
+
 /* ---------- 核心表单：记一笔 / 编辑 ----------
    id     传入则为编辑模式
    endTs  记录的结束时间（决定日期），默认此刻
@@ -98,19 +126,10 @@ export function openRecordSheet({ id = null, endTs, onChange, onSaved, initial, 
   const wantedSid = editing ? session.subjectId : (initial && initial.subjectId ? String(initial.subjectId) : null);
   const subjects = allSubs.filter((s) => !s.archived || s.id === wantedSid);
   const base = editing ? session : null;
-  const initialKey = (!base && initial && /^\d{4}-\d{2}-\d{2}$/.test(String(initial.dateKey || '')))
-    ? String(initial.dateKey)
-    : null;
-  let end = base ? base.end : (endTs || Date.now());
-  if (initialKey) {
-    if (initialKey === dateKey(new Date())) {
-      end = Date.now();
-    } else {
-      const d0 = parseKey(initialKey);
-      d0.setHours(20, 0, 0, 0);
-      end = d0.getTime();
-    }
-  }
+  const initialKey = !base && initial ? validDayKey(initial.dateKey) : null;
+  const requestedEnd = Number(endTs);
+  let end = base ? base.end : (Number.isFinite(requestedEnd) && requestedEnd > 0 ? requestedEnd : Date.now());
+  if (initialKey) end = defaultEndForDay(initialKey);
   const initKey = dateKey(new Date(end));
   const initTitle = base ? (base.title || '') : (initial && initial.title ? String(initial.title).slice(0, 40) : '');
   const initNote = base ? (base.note || '') : (initial && initial.note ? String(initial.note) : '');
@@ -123,10 +142,10 @@ export function openRecordSheet({ id = null, endTs, onChange, onSaved, initial, 
     : (wantedSid || (subjects[0] ? subjects[0].id : (allSubs[0] ? allSubs[0].id : null)));
 
   openSheet(`
-    <h2 class="sheet-title">${heading || (editing ? '编辑记录' : '记一笔学习')}</h2>
-    <p class="sheet-desc">${desc || (editing
+    <h2 class="sheet-title">${esc(heading || (editing ? '编辑记录' : '记一笔学习'))}</h2>
+    <p class="sheet-desc">${esc(desc || (editing
       ? `${relativeDay(new Date(end))} ${hhmm(end)} · 改完记得保存`
-      : '写下这次学了什么，时长不填也能记。')}</p>
+      : '写下这次学了什么，时长不填也能记。'))}</p>
 
     ${!editing && lastSession ? `
       <div class="sheetx-last" id="r-last-box">
@@ -138,7 +157,7 @@ export function openRecordSheet({ id = null, endTs, onChange, onSaved, initial, 
       <label>科目</label>
       <div class="chips" id="r-subjects">
         ${subjects.length
-          ? subjects.map((s) => `<button class="chip${s.id === initSid ? ' on' : ''}" type="button" data-sid="${s.id}">${s.emoji} ${esc(s.name)}${s.archived ? ' (已归档)' : ''}</button>`).join('')
+          ? subjects.map((s) => `<button class="chip${s.id === initSid ? ' on' : ''}" type="button" data-sid="${esc(s.id)}" aria-pressed="${s.id === initSid}">${s.emoji} ${esc(s.name)}${s.archived ? ' (已归档)' : ''}</button>`).join('')
           : '<span class="hint">还没有科目，先去「我的 → 工具 → 科目管理」创建一个</span>'}
       </div>
     </div>
@@ -201,7 +220,11 @@ export function openRecordSheet({ id = null, endTs, onChange, onSaved, initial, 
 
     const setSid = (v) => {
       sid = v;
-      sheet.querySelectorAll('[data-sid]').forEach((x) => x.classList.toggle('on', x.dataset.sid === v));
+      sheet.querySelectorAll('[data-sid]').forEach((x) => {
+        const selected = x.dataset.sid === v;
+        x.classList.toggle('on', selected);
+        x.setAttribute('aria-pressed', String(selected));
+      });
     };
     sheet.querySelectorAll('[data-sid]').forEach((b) => {
       b.addEventListener('click', () => setSid(b.dataset.sid));
@@ -269,18 +292,19 @@ export function openRecordSheet({ id = null, endTs, onChange, onSaved, initial, 
       else closeSheet();
     };
 
-    const cancel = sheet.querySelector('[data-act="cancel"]');
-    if (cancel) cancel.addEventListener('click', closeSheet);
+    onAction(sheet, 'cancel', closeOrBack);
 
-    sheet.querySelector('[data-act="save"]').addEventListener('click', () => {
+    let saving = false;
+    onAction(sheet, 'save', () => {
+      if (saving) return;
       const title = titleInput.value.trim();
       const note = sheet.querySelector('#r-note').value.trim();
       const tags = normTags(tagsInput.value);
-      const raw = minInput.value.trim();
-      const minutes = raw === '' ? 0 : Math.max(0, Math.round(Number(raw) || 0));
-      const dayKey = sheet.querySelector('#r-date').value || dateKey(new Date());
+      const minutes = readMinutes(minInput);
+      const dayKey = validDayKey(sheet.querySelector('#r-date').value) || dateKey(new Date());
       if (!title) { toast('写一句「学了什么」吧'); titleInput.focus(); return; }
       if (!sid) { toast('请先创建科目'); return; }
+      saving = true;
 
       // 日期换了就重算起止时间
       let endTs = end;
@@ -310,15 +334,14 @@ export function openRecordSheet({ id = null, endTs, onChange, onSaved, initial, 
     });
 
     /* 存为模板 */
-    sheet.querySelector('[data-act="tpl-save"]').addEventListener('click', () => {
+    onAction(sheet, 'tpl-save', () => {
       const title = titleInput.value.trim();
       if (!title) { toast('先写一句「学了什么」'); titleInput.focus(); return; }
       if (getTemplates().some((t) => (t.title || '').trim() === title)) {
         toast('这条模板已存在');
         return;
       }
-      const raw = minInput.value.trim();
-      const minutes = raw === '' ? 0 : Math.max(0, Math.round(Number(raw) || 0));
+      const minutes = readMinutes(minInput);
       const saved = addTemplate({ subjectId: sid, title, minutes, tags: normTags(tagsInput.value) });
       if (!saved) { toast('这条模板已存在'); return; }
       tplBox.innerHTML = tplHTML();
@@ -327,13 +350,10 @@ export function openRecordSheet({ id = null, endTs, onChange, onSaved, initial, 
     });
 
     /* 管理模板：关掉表单，进入模板管理页 */
-    const tplManage = sheet.querySelector('[data-act="tpl-manage"]');
-    if (tplManage) {
-      tplManage.addEventListener('click', () => {
-        closeSheet();
-        location.hash = '#/templates';
-      });
-    }
+    onAction(sheet, 'tpl-manage', () => {
+      closeSheet();
+      location.hash = '#/templates';
+    });
 
     /* 模板 chips：一键填入科目 / 内容 / 时长 / 标签 */
     tplBox.addEventListener('click', (e) => {
@@ -344,7 +364,9 @@ export function openRecordSheet({ id = null, endTs, onChange, onSaved, initial, 
       titleInput.value = tpl.title || '';
       minInput.value = tpl.minutes > 0 ? String(tpl.minutes) : '';
       syncQuick(tpl.minutes);
-      if (tpl.subjectId && sheet.querySelector('[data-sid="' + tpl.subjectId + '"]')) setSid(tpl.subjectId);
+      const subjectButton = Array.from(sheet.querySelectorAll('[data-sid]'))
+        .find((button) => button.dataset.sid === String(tpl.subjectId));
+      if (subjectButton) setSid(subjectButton.dataset.sid);
       setTags((tpl.tags || []).join(' '));
       touchTemplate(tpl.id);
       haptic();
@@ -353,32 +375,29 @@ export function openRecordSheet({ id = null, endTs, onChange, onSaved, initial, 
     });
 
     /* 删除：删掉后给一条 8 秒的撤销机会 */
-    const del = sheet.querySelector('[data-act="delete"]');
-    if (del) {
-      del.addEventListener('click', async () => {
-        const ok = await confirmSheet({
+    onAction(sheet, 'delete', async () => {
+      const ok = await confirmSheet({
           title: '删除这条记录？',
           desc: '删掉后 8 秒内还能在底部撤销；超过 8 秒也能在「我的 · 记录回收站」找回。',
           okText: '删除', danger: true,
-        });
-        if (!ok) { openRecordSheet({ id, onChange, back }); return; }
-        const removed = removeSession(id);
-        const name = (session && session.title ? session.title : (getSubject(session && session.subjectId)?.name || '这条记录'));
-        closeOrBack();
-        if (onChange) onChange();
-        if (!removed) { toast('已删除'); return; }
-        showUndoBar({
-          text: '已删除「' + name + '」',
-          onUndo: () => {
-            restoreSession(removed);
-            toast('已撤销');
-            if (onChange) onChange();
-          },
-        });
       });
-    }
+      if (!ok) { openRecordSheet({ id, onChange, back, heading, desc }); return; }
+      const removed = removeSession(id);
+      const name = (session && session.title ? session.title : (getSubject(session && session.subjectId)?.name || '这条记录'));
+      closeOrBack();
+      if (onChange) onChange();
+      if (!removed) { toast('已删除'); return; }
+      showUndoBar({
+        text: '已删除「' + name + '」',
+        onUndo: () => {
+          restoreSession(removed);
+          toast('已撤销');
+          if (onChange) onChange();
+        },
+      });
+    });
 
-    if (!editing) setTimeout(() => titleInput?.focus(), 160);
+    focusSheetField(titleInput);
   });
 }
 
@@ -394,21 +413,22 @@ export function openManualSheet({ onChange, endTs } = {}) {
 
 /* ---------- 按天查看当天的全部记录 ---------- */
 export function openDaySheet(key, onChange) {
+  const dayKey = validDayKey(key) || dateKey(new Date());
   const all = getState().sessions
-    .filter((s) => dateKey(new Date(s.end)) === key)
+    .filter((s) => dateKey(new Date(s.end)) === dayKey)
     .sort((a, b) => b.end - a.end);
   const total = all.reduce((sum, s) => sum + s.minutes, 0);
-  const isToday = key === dateKey(new Date());
+  const isToday = dayKey === dateKey(new Date());
 
   openSheet(`
-    <h2 class="sheet-title">${relativeDay(parseKey(key))}</h2>
-    <p class="sheet-desc">${key} · ${all.length ? `${all.length} 条记录${total ? ` · 共 ${fmtMinShort(total)}` : ''}` : '这天没有记录'}</p>
+    <h2 class="sheet-title">${relativeDay(parseKey(dayKey))}</h2>
+    <p class="sheet-desc">${dayKey} · ${all.length ? `${all.length} 条记录${total ? ` · 共 ${fmtMinShort(total)}` : ''}` : '这天没有记录'}</p>
     <div class="list" id="day-list">
       ${all.length ? all.map((s) => {
         const subject = getSubject(s.subjectId);
         const color = subject?.color || '#4f6df5';
         return `<button class="row" type="button" data-session="${s.id}">
-          <div class="row-ic" style="background:${color}18;color:${color}">${subject?.emoji || '📘'}</div>
+          <div class="row-ic" style="background:${esc(color)}18;color:${esc(color)}">${subject?.emoji || '📘'}</div>
           <div class="row-main">
             <div class="row-title">${esc(s.title || subject?.name || '未命名')}</div>
             <div class="row-sub">${hhmm(s.start)} – ${hhmm(s.end)}${s.minutes ? ` · ${fmtMinShort(s.minutes)}` : ' · 未计时'}</div>
@@ -422,15 +442,15 @@ export function openDaySheet(key, onChange) {
       <button class="btn primary" type="button" data-act="add">补记一条</button>
     </div>
   `, (sheet) => {
-    sheet.querySelector('[data-act="close"]').addEventListener('click', closeSheet);
-    sheet.querySelector('[data-act="add"]').addEventListener('click', () => {
-      openRecordSheet({ endTs: defaultEndForDay(key), onChange });
+    onAction(sheet, 'close', closeSheet);
+    onAction(sheet, 'add', () => {
+      openRecordSheet({ endTs: defaultEndForDay(dayKey), onChange, back: () => openDaySheet(dayKey, onChange) });
     });
     sheet.querySelectorAll('[data-session]').forEach((row) => {
       row.addEventListener('click', () => openRecordSheet({
         id: row.dataset.session,
         onChange,
-        back: () => openDaySheet(key, onChange),
+        back: () => openDaySheet(dayKey, onChange),
       }));
     });
   });
@@ -440,6 +460,7 @@ export function openDaySheet(key, onChange) {
 function defaultEndForDay(key) {
   if (key === dateKey(new Date())) return Date.now();
   const d = parseKey(key);
+  if (Number.isNaN(d.getTime())) return Date.now();
   d.setHours(20, 0, 0, 0);
   return d.getTime();
 }

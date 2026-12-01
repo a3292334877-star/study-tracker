@@ -36,8 +36,9 @@ function emit() {
   listeners.forEach((fn) => { try { fn(state); } catch (err) { console.error(err); } });
 }
 
+let lastPersisted = '';
 function persist() {
-  saveTimer({
+  const saved = {
     mode: state.mode,
     style: state.style,
     status: state.status,
@@ -49,11 +50,20 @@ function persist() {
     sessionId: state.sessionId,
     targetReached: state.targetReached,
     cycleRound: state.cycleRound,
-  });
+  };
+  const serialized = JSON.stringify(saved);
+  if (serialized === lastPersisted) return;
+  saveTimer(saved);
+  lastPersisted = serialized;
+}
+
+function positiveInt(value, fallback) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? Math.max(1, Math.round(number)) : fallback;
 }
 
 export function elapsedMs() {
-  const live = state.status === 'running' ? Date.now() - state.startedAt : 0;
+  const live = state.status === 'running' ? Math.max(0, Date.now() - state.startedAt) : 0;
   return state.accumulatedMs + live;
 }
 export function remainingMs() {
@@ -80,7 +90,7 @@ export function configure({ mode, style, targetMin, subjectId } = {}) {
   if (style === 'up' || style === 'down') {
     state.style = state.mode === 'focus' ? style : 'down';
   }
-  if (targetMin) state.targetMs = Math.max(1, Math.round(targetMin)) * 60000;
+  if (targetMin !== undefined) state.targetMs = positiveInt(targetMin, DEFAULTS[state.mode]) * 60000;
   if (subjectId !== undefined) state.subjectId = subjectId;
   reset({ silent: true });
   persist();
@@ -94,24 +104,24 @@ export function getCycle() {
   const s = (getState().settings) || {};
   return {
     enabled: s.pomodoroCycle === true,
-    focusMin: Math.max(1, Math.round(s.pomodoroMin || 25)),
-    shortMin: Math.max(1, Math.round(s.pomodoroShortMin || 5)),
-    longMin: Math.max(1, Math.round(s.pomodoroLongMin || 15)),
-    roundsPerLong: Math.max(1, Math.round(s.pomodoroRounds || 4)),
-    round: state.cycleRound || 1,
+    focusMin: positiveInt(s.pomodoroMin, 25),
+    shortMin: positiveInt(s.pomodoroShortMin, 5),
+    longMin: positiveInt(s.pomodoroLongMin, 15),
+    roundsPerLong: positiveInt(s.pomodoroRounds, 4),
+    round: positiveInt(state.cycleRound, 1),
   };
 }
 
 /** 纯函数：给定当前阶段与轮次，算出下一阶段。方便单测。 */
 export function planNextPhase({ mode, round, roundsPerLong, focusMin, shortMin, longMin }) {
-  const r = Math.max(1, Math.round(round || 1));
-  const per = Math.max(1, Math.round(roundsPerLong || 4));
+  const r = positiveInt(round, 1);
+  const per = positiveInt(roundsPerLong, 4);
   if (mode === 'focus') {
     const isLong = r % per === 0;
-    return { mode: isLong ? 'long' : 'short', targetMin: isLong ? Math.max(1, Math.round(longMin || 15)) : Math.max(1, Math.round(shortMin || 5)), round: r };
+    return { mode: isLong ? 'long' : 'short', targetMin: isLong ? positiveInt(longMin, 15) : positiveInt(shortMin, 5), round: r };
   }
   const nextRound = r + 1;
-  return { mode: 'focus', targetMin: Math.max(1, Math.round(focusMin || 25)), round: nextRound > per ? 1 : nextRound };
+  return { mode: 'focus', targetMin: positiveInt(focusMin, 25), round: nextRound > per ? 1 : nextRound };
 }
 
 /** 把轮次拨回第 1 轮（开启番茄循环 / 手动重置时用） */
@@ -143,8 +153,10 @@ export function start() {
 export function pause() {
   if (state.status !== 'running') return;
   state.accumulatedMs += Date.now() - state.startedAt;
+  if (state.accumulatedMs < 0) state.accumulatedMs = 0;
   state.startedAt = 0;
   state.status = 'paused';
+  stopTicker();
   persist();
   updateOngoing();
   emit();
@@ -201,9 +213,10 @@ export function finish({ early = false } = {}) {
 
 /* ---------- tick ---------- */
 function ensureTicker() {
-  if (ticker) return;
+  if (ticker || state.status !== 'running' || document.hidden) return;
   ticker = setInterval(() => {
-    if (state.status !== 'running') return;
+    if (state.status !== 'running') { stopTicker(); return; }
+    if (document.hidden) { stopTicker(); return; }
     if (state.style === 'down' && remainingMs() <= 0) { complete(); return; }
     if (state.style === 'up' && !state.targetReached && elapsedMs() >= state.targetMs) {
       state.targetReached = true;
@@ -218,6 +231,8 @@ function stopTicker() {
   if (ticker) { clearInterval(ticker); ticker = 0; }
 }
 function complete() {
+  if (state.status !== 'running' || state.style !== 'down' || remainingMs() > 0) return;
+  const completedMode = state.mode;
   const wasFocus = state.mode === 'focus';
   const cyc = getCycle();
   const result = finish({ early: false });
@@ -225,7 +240,7 @@ function complete() {
   let next = null;
   if (cyc.enabled) {
     next = planNextPhase({
-      mode: wasFocus ? 'focus' : state.mode,
+      mode: completedMode,
       round: state.cycleRound,
       roundsPerLong: cyc.roundsPerLong,
       focusMin: cyc.focusMin,
@@ -303,6 +318,7 @@ function updateOngoing() {
 
 /** 页面加载时恢复 */
 export function restore() {
+  stopTicker();
   const saved = loadTimer();
   if (!saved) {
     const goal = getState().settings.pomodoroMin || 25;
@@ -312,7 +328,18 @@ export function restore() {
     return;
   }
   Object.assign(state, saved);
+  if (!MODES[state.mode]) state.mode = 'focus';
+  if (state.style !== 'up' && state.style !== 'down') state.style = 'down';
+  if (state.mode !== 'focus') state.style = 'down';
+  if (!['idle', 'running', 'paused'].includes(state.status)) state.status = 'idle';
+  state.targetMs = positiveInt(state.targetMs / 60000, DEFAULTS[state.mode]) * 60000;
+  state.accumulatedMs = Math.max(0, Number(state.accumulatedMs) || 0);
+  state.startedAt = Number(state.startedAt) || 0;
+  state.startedAtWall = Number(state.startedAtWall) || 0;
+  state.cycleRound = positiveInt(state.cycleRound, 1);
+  state.targetReached = state.targetReached === true;
   if (!state.sessionId) state.sessionId = uid();
+  lastPersisted = '';
   if (state.status === 'running') {
     if (state.style === 'down' && remainingMs() <= 0) complete();
     else ensureTicker();
@@ -322,7 +349,14 @@ export function restore() {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden || state.status !== 'running') return;
+  if (state.status !== 'running') return;
+  if (document.hidden) { stopTicker(); return; }
   if (state.style === 'down' && remainingMs() <= 0) complete();
-  else emit();
+  else {
+    ensureTicker();
+    updateOngoing();
+    emit();
+  }
 });
+
+window.addEventListener('pagehide', persist);

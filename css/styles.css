@@ -10,6 +10,7 @@
   --text-2:#5b6377;
   --text-3:#98a0b3;
   --line:#e7eaf2;
+  --border:var(--line);
   --primary:#4f6df5;
   --primary-2:#7d5cff;
   --primary-soft:#eaeeff;
@@ -93,6 +94,8 @@ svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stro
 }
 .icon-btn:active{transform:scale(.92)}
 .view{flex:1;padding:12px 16px calc(var(--tabbar-h) + 28px + var(--safe-b));}
+/* Global hidden safety: overrides any display:flex/grid set on the same selector */
+[hidden]{display:none !important}
 
 /* ---------- tabbar ---------- */
 .tabbar{
@@ -134,6 +137,7 @@ button.tab:active .tab-fab{transform:scale(.94)}
   padding:16px;
   box-shadow:var(--shadow-1);
   margin-bottom:12px;
+  overflow-wrap:break-word;
 }
 .card.flat{box-shadow:none;border:1px solid var(--line)}
 .card-title{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
@@ -166,7 +170,7 @@ button.tab:active .tab-fab{transform:scale(.94)}
 
 /* ---------- stat grid ---------- */
 .stat-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}
-.stat{background:var(--surface);border-radius:var(--radius-sm);padding:12px 10px;box-shadow:var(--shadow-1);text-align:center}
+.stat{background:var(--surface);border-radius:var(--radius-sm);padding:12px 10px;box-shadow:var(--shadow-1);text-align:center;min-width:0;overflow:hidden}
 .stat b{display:block;font-size:19px;font-weight:700;letter-spacing:-.6px}
 .stat b small{font-size:11px;font-weight:600;color:var(--text-3);margin-left:1px}
 .stat span{display:block;font-size:11px;color:var(--text-3);font-weight:600;margin-top:3px}
@@ -202,6 +206,7 @@ button.tab:active .tab-fab{transform:scale(.94)}
 .chip.on{background:var(--primary-soft);color:var(--primary);border-color:color-mix(in srgb,var(--primary) 32%,transparent)}
 .seg{display:flex;background:var(--surface-2);border-radius:13px;padding:3px;gap:3px}
 .seg button{flex:1;padding:8px 6px;border-radius:10px;font-size:13px;font-weight:600;color:var(--text-3);transition:.18s}
+.seg button{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .seg button.on{background:var(--surface);color:var(--text);box-shadow:var(--shadow-1)}
 
 /* ---------- buttons ---------- */
@@ -219,7 +224,7 @@ button.tab:active .tab-fab{transform:scale(.94)}
 .btn.block{width:100%}
 .btn:disabled{opacity:.45;transform:none}
 .btn-row{display:flex;gap:10px}
-.btn-row .btn{flex:1}
+.btn-row .btn{flex:1;min-width:0}
 
 /* ---------- timer ---------- */
 .timer-wrap{display:flex;flex-direction:column;align-items:center;padding-top:6px}
@@ -234,7 +239,7 @@ button.tab:active .tab-fab{transform:scale(.94)}
 .seg-sm button{font-size:12.5px;padding:7px 6px}
 .timer-subject{display:flex;align-items:center;gap:8px;margin-top:14px;font-size:14px;font-weight:600;color:var(--text-2);padding:7px 14px;border-radius:99px;background:var(--surface);box-shadow:var(--shadow-1)}
 .timer-actions{display:flex;gap:12px;margin-top:22px;width:100%;max-width:320px}
-.timer-actions .btn{flex:1;height:54px;border-radius:18px;font-size:16px}
+.timer-actions .btn{flex:1;min-width:0;height:54px;border-radius:18px;font-size:16px}
 .btn-round{flex:none;width:54px;height:54px;border-radius:18px;display:grid;place-items:center;background:var(--surface-2);color:var(--text-2)}
 /* 番茄循环开关（v1.13） */
 .cycle-row{display:flex;align-items:center;gap:10px;width:100%;max-width:320px;margin-top:14px;padding:10px 14px;border-radius:16px;background:var(--surface);box-shadow:var(--shadow-1);text-align:left}
@@ -326,7 +331,6 @@ button.chart-col:active .chart-bar{filter:brightness(.94)}
   color:var(--danger);font-size:13px;font-weight:600;line-height:1.45;
   border:1px solid color-mix(in srgb,var(--danger) 26%,transparent);
 }
-.storage-warn[hidden]{display:none}
 .storage-warn-text{flex:1;min-width:0}
 .storage-warn-link{
   flex:none;color:var(--danger);font-weight:700;text-decoration:underline;
@@ -402,6 +406,7 @@ button.chart-col:active .chart-bar{filter:brightness(.94)}
   margin-top:6px;font-size:12.5px;line-height:1.62;color:var(--text-2);
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
   white-space:pre-wrap;word-break:break-word;
+  overflow-wrap:break-word;
 }
 /* 时间线分组 */
 .tl-day{margin-bottom:6px}

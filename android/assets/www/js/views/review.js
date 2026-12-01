@@ -1,5 +1,5 @@
 /* 年度回顾（v1.14）：把一年的记录叠成一份可看的总结 + 可保存的海报 */
-import { getState, yearSummary, dateKey, parseKey } from '../store.js';
+import { yearSummary, parseKey } from '../store.js';
 import { esc, fmtMin, fmtMinShort, monthDayCN, openSheet, closeSheet, toast, haptic } from '../util.js';
 import { openRecordSheet } from '../sheets.js';
 import { drawYearPoster } from '../report.js';
@@ -42,9 +42,9 @@ export function renderReview(ctx) {
   const year = Number.isFinite(asked) && asked > 0 ? Math.min(currentYear, Math.max(2000, Math.round(asked))) : currentYear;
   const d = yearSummary(year);
   const total = fmtMin(d.totalMin);
-  const maxMonth = Math.max(30, ...d.byMonth.map((m) => m.min));
-  const maxSubject = Math.max(1, ...d.subjects.map((s) => s.min));
-  const maxTag = Math.max(1, ...d.tags.map((t) => t.count));
+  const maxMonth = d.byMonth.reduce((max, m) => Math.max(max, m.min), 30);
+  const maxSubject = d.subjects.reduce((max, s) => Math.max(max, s.min), 1);
+  const maxTag = d.tags.reduce((max, t) => Math.max(max, t.count), 1);
   const prevDisabled = year <= 2000;
   const nextDisabled = year >= currentYear;
 

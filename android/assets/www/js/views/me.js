@@ -10,7 +10,7 @@ import {
 } from '../store.js';
 import {
   applyTheme, openSheet, closeSheet, toast, fmtMinShort, dateKey,
-  confirmSheet, esc, haptic, hhmm, monthDayCN,
+  confirmSheet, promptSheet, esc, haptic, hhmm, monthDayCN,
 } from '../util.js';
 import { isStandalone, canInstall, promptInstall, manualSteps } from '../install.js';
 import { requestNotifyPermission } from '../timer.js';
@@ -23,8 +23,49 @@ function fmtBytes(n) {
   return (n / 1024 / 1024).toFixed(2) + ' MB';
 }
 
+/* ---------- 通用小工具（视图内复用） ---------- */
+function nativeApp() {
+  return typeof window !== 'undefined' ? window.AndroidApp : null;
+}
+
+function nativeBridge(methods) {
+  const a = nativeApp();
+  return (a && methods.every((m) => typeof a[m] === 'function')) ? a : null;
+}
+
+/* x月x日 HH:MM，非法时间戳回退为当前时间 */
+function fmtWhen(at) {
+  const ts = Number(at);
+  const safe = Number.isFinite(ts) && ts > 0 ? ts : Date.now();
+  return monthDayCN(new Date(safe)) + ' ' + hhmm(safe);
+}
+
+/* 挑文件并读出文本；返回 Promise<string|null>，null 表示取消/失败 */
+function pickFileText(accept) {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = accept;
+    input.addEventListener('change', () => {
+      const file = input.files && input.files[0];
+      if (!file) { resolve(null); return; }
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => { toast('读取文件失败'); resolve(null); };
+      try { reader.readAsText(file); } catch (_) { toast('读取文件失败'); resolve(null); }
+    });
+    input.click();
+  });
+}
+
+/* 「X 月 X 日 HH:MM · N 条记录」，供备份 / 回收站共用 */
+function whenAndCount(at, count) {
+  return fmtWhen(at) + ' · ' + count + ' 条记录';
+}
+
 export function renderMe(ctx) {
   const state = getState();
+  const inApp = !!nativeApp();
   const totalMin = state.sessions.reduce((sum, s) => sum + s.minutes, 0);
   const totalDays = new Set(state.sessions.map((s) => dateKey(new Date(s.end)))).size;
   const subjectCount = state.subjects.length;
@@ -34,6 +75,8 @@ export function renderMe(ctx) {
   const goals = goalOverview();
   const tplCount = getTemplates().length;
   const todoOv = todoOverview();
+  const trashCount = trashStats().count;
+  const corruptCount = listCorrupt().length;
 
   const html = `
     <section class="card fade-in" style="display:flex;align-items:center;gap:14px">
@@ -95,10 +138,10 @@ export function renderMe(ctx) {
 
     <div class="section-label">应用</div>
     <section class="card flat fade-in">
-      ${(window.AndroidApp || isStandalone()) ? `
+      ${(inApp || isStandalone()) ? `
       <div class="row">
         <div class="row-ic">📱</div>
-        <div class="row-main"><div class="row-title">${window.AndroidApp ? 'Android 应用' : '已添加到主屏幕'}</div><div class="row-sub">${window.AndroidApp ? '数据保存在本机，可随时导出' : '正以独立 App 方式运行'}</div></div>
+        <div class="row-main"><div class="row-title">${inApp ? 'Android 应用' : '已添加到主屏幕'}</div><div class="row-sub">${inApp ? '数据保存在本机，可随时导出' : '正以独立 App 方式运行'}</div></div>
         <div class="row-val" style="color:var(--primary)">✓</div>
       </div>` : `
       <button class="row" type="button" data-act="install">
@@ -111,7 +154,7 @@ export function renderMe(ctx) {
         <div class="row-main"><div class="row-title">计时结束提醒</div><div class="row-sub">切到后台也能收到通知</div></div>
         <div class="row-val">${notifyStateText()}</div>
       </button>
-      ${(window.AndroidApp && typeof window.AndroidApp.getDailyReminder === 'function') ? `
+      ${nativeBridge(['getDailyReminder', 'setDailyReminder']) ? `
       <button class="row" type="button" data-act="daily-reminder">
         <div class="row-ic">⏰</div>
         <div class="row-main"><div class="row-title">每日提醒</div><div class="row-sub">每天固定时间提醒你记一笔</div></div>
@@ -194,13 +237,13 @@ export function renderMe(ctx) {
         </div>
         <div class="row-val" id="backup-count">${backupCount()} 份</div>
       </button>
-      <button class="row" type="button" data-act="trash" aria-label="记录回收站，共 ${trashStats().count} 条">
+      <button class="row" type="button" data-act="trash" aria-label="记录回收站，共 ${trashCount} 条">
         <div class="row-ic">🗑️</div>
         <div class="row-main">
           <div class="row-title">记录回收站</div>
           <div class="row-sub">误删的记录保留 30 天 · 可随时恢复</div>
         </div>
-        <div class="row-val">${trashStats().count} 条</div>
+        <div class="row-val">${trashCount} 条</div>
         <div class="row-chev">›</div>
       </button>
       <button class="row" type="button" data-act="export">
@@ -228,10 +271,10 @@ export function renderMe(ctx) {
         <div class="row-main"><div class="row-title">移除示例数据</div><div class="row-sub">只删第一次打开时的示例内容，自己的都保留</div></div>
         <div class="row-chev">›</div>
       </button>` : ''}
-      ${listCorrupt().length ? `<button class="row" type="button" data-act="clear-corrupt">
+      ${corruptCount ? `<button class="row" type="button" data-act="clear-corrupt">
         <div class="row-ic">🩹</div>
         <div class="row-main"><div class="row-title">清除损坏留档</div><div class="row-sub">数据修复时的原始留底，最多自动保留 3 份</div></div>
-        <div class="row-val">${listCorrupt().length} 份</div>
+        <div class="row-val">${corruptCount} 份</div>
       </button>` : ''}
       <button class="row" type="button" data-act="reset">
         <div class="row-ic">🧹</div>
@@ -241,8 +284,8 @@ export function renderMe(ctx) {
     </section>
 
     <p class="hint center" style="margin-top:22px;line-height:1.9">
-      数据仅保存在本机${window.AndroidApp ? ' App' : '浏览器'}<br/>
-      学习记录 v1.38 · ${window.AndroidApp ? 'Android 应用' : '可以添加到主屏幕使用'}
+      数据仅保存在本机${inApp ? ' App' : '浏览器'}<br/>
+      学习记录 v1.38 · ${inApp ? 'Android 应用' : '可以添加到主屏幕使用'}
     </p>
   `;
 
@@ -250,36 +293,31 @@ export function renderMe(ctx) {
     root.querySelectorAll('[data-set]').forEach((row) => {
       row.addEventListener('click', () => openSetting(row.dataset.set, ctx));
     });
-    const installRow = root.querySelector('[data-act="install"]');
-    if (installRow) installRow.addEventListener('click', openInstallSheet);
+    /* 简单跳转 / 打开弹层的行统一走这里，避免成段的重复绑定 */
+    const actions = {
+      install: () => openInstallSheet(),
+      subjects: () => ctx.go('#/subjects'),
+      timer: () => ctx.go('#/timer'),
+      'template-manage': () => ctx.go('#/templates'),
+      memory: () => ctx.go('#/memory'),
+      goals: () => ctx.go('#/goals'),
+      todos: () => ctx.go('#/todos'),
+      plan: () => ctx.go('#/plan'), // data-act="plan"
+      insights: () => ctx.go('#/insights?range=30'),
+      achievements: () => ctx.go('#/achievements'),
+      'tag-manage': () => openTagSheet(ctx),
+      autobackup: () => toggleAutoBackup(ctx),
+      'backup-now': () => openBackupNameSheet(ctx),
+      backups: () => openBackupsSheet(ctx),
+      trash: () => openTrashSheet(ctx),
+    };
+    Object.keys(actions).forEach((name) => {
+      const row = root.querySelector('[data-act="' + name + '"]');
+      if (row) row.addEventListener('click', actions[name]);
+    });
     root.querySelector('[data-act="notify"]').addEventListener('click', () => askNotify(ctx));
     const drRow = root.querySelector('[data-act="daily-reminder"]');
     if (drRow) drRow.addEventListener('click', () => openDailyReminderSheet(ctx));
-    root.querySelector('[data-act="subjects"]').addEventListener('click', () => ctx.go('#/subjects'));
-    root.querySelector('[data-act="timer"]').addEventListener('click', () => ctx.go('#/timer'));
-    const tplRow = root.querySelector('[data-act="template-manage"]');
-    if (tplRow) tplRow.addEventListener('click', () => ctx.go('#/templates'));
-    root.querySelector('[data-act="memory"]').addEventListener('click', () => ctx.go('#/memory'));
-    const goalsRow = root.querySelector('[data-act="goals"]');
-    if (goalsRow) goalsRow.addEventListener('click', () => ctx.go('#/goals'));
-    const todosRow = root.querySelector('[data-act="todos"]');
-    if (todosRow) todosRow.addEventListener('click', () => ctx.go('#/todos'));
-    const planRow = root.querySelector('[data-act="plan"]');
-    if (planRow) planRow.addEventListener('click', () => ctx.go('#/plan'));
-    const insightsRow = root.querySelector('[data-act="insights"]');
-    if (insightsRow) insightsRow.addEventListener('click', () => ctx.go('#/insights?range=30'));
-    const achRow = root.querySelector('[data-act="achievements"]');
-    if (achRow) achRow.addEventListener('click', () => ctx.go('#/achievements'));
-    const tagRow = root.querySelector('[data-act="tag-manage"]');
-    if (tagRow) tagRow.addEventListener('click', () => openTagSheet(ctx));
-    const abRow = root.querySelector('[data-act="autobackup"]');
-    if (abRow) abRow.addEventListener('click', () => toggleAutoBackup(ctx));
-    const bnRow = root.querySelector('[data-act="backup-now"]');
-    if (bnRow) bnRow.addEventListener('click', () => openBackupNameSheet(ctx));
-    const bkRow = root.querySelector('[data-act="backups"]');
-    if (bkRow) bkRow.addEventListener('click', () => openBackupsSheet(ctx));
-    const trashRow = root.querySelector('[data-act="trash"]');
-    if (trashRow) trashRow.addEventListener('click', () => openTrashSheet(ctx));
     root.querySelector('[data-act="export"]').addEventListener('click', doExport);
     const ccRow = root.querySelector('[data-act="clear-corrupt"]');
     if (ccRow) ccRow.addEventListener('click', async () => {
@@ -299,18 +337,33 @@ export function renderMe(ctx) {
     const usageVal = root.querySelector('#storage-usage-val');
     const usageSub = root.querySelector('#storage-usage-sub');
     if (usageVal && navigator.storage && navigator.storage.estimate) {
-      navigator.storage.estimate().then((est) => {
-        if (!usageVal.isConnected || !est || !est.quota) return;
-        const pct = Math.round((est.usage || 0) / est.quota * 100);
+      const showEst = (est) => {
+        if (!usageVal.isConnected || !est || !Number.isFinite(est.quota) || est.quota <= 0) return;
+        const used = Number.isFinite(est.usage) ? est.usage : 0;
+        const pct = Math.max(0, Math.min(100, Math.round(used / est.quota * 100)));
         usageVal.textContent = '全站 ' + pct + '%';
         if (pct >= 95) {
           usageVal.style.color = 'var(--danger)';
-          usageSub.textContent = '存储即将写满，建议先导出一份备份';
+          if (usageSub) usageSub.textContent = '存储即将写满，建议先导出一份备份';
         } else if (pct >= 80) {
           usageVal.style.color = 'var(--warn)';
-          usageSub.textContent = '存储占用偏高，建议先导出一份备份';
+          if (usageSub) usageSub.textContent = '存储占用偏高，建议先导出一份备份';
         }
-      }).catch(() => {});
+      };
+      let settled = false;
+      // 某些 WebView 里 estimate() 长期不返回，5s 后回退为本地估算
+      setTimeout(() => {
+        if (settled || !usageVal.isConnected) return;
+        settled = true;
+        usageVal.textContent = fmtBytes(estimateStorageBytes());
+      }, 5000);
+      try {
+        const p = navigator.storage.estimate();
+        if (p && typeof p.then === 'function') {
+          p.then((est) => { if (!settled) { settled = true; showEst(est); } })
+            .catch(() => {});
+        }
+      } catch (_) { /* 老内核同步抛错时忽略，保持本地估算文案 */ }
     }
     root.querySelector('[data-act="import"]').addEventListener('click', () => doImport(ctx));
     root.querySelector('[data-act="import-csv"]').addEventListener('click', () => doImportCSV(ctx));
@@ -345,8 +398,7 @@ export function renderMe(ctx) {
 }
 
 function androidBridge() {
-  const a = typeof window !== 'undefined' ? window.AndroidApp : null;
-  return a && typeof a.notifPermissionGranted === 'function' ? a : null;
+  return nativeBridge(['notifPermissionGranted']);
 }
 
 function notifyStateText() {
@@ -410,8 +462,7 @@ async function askNotify(ctx) {
 
 /* ---------- v1.8：每日提醒（仅 Android 壳，Java 侧闹钟为唯一事实来源） ---------- */
 function reminderBridge() {
-  const a = typeof window !== 'undefined' ? window.AndroidApp : null;
-  return a && typeof a.getDailyReminder === 'function' && typeof a.setDailyReminder === 'function' ? a : null;
+  return nativeBridge(['getDailyReminder', 'setDailyReminder']);
 }
 
 function dailyReminderText() {
@@ -563,21 +614,34 @@ function openSetting(key, ctx) {
 
 function doExport() {
   try {
+    const payload = exportJSON();
+    if (!payload) { toast('没有可导出的数据'); return; }
+    const filename = `学习记录-${dateKey()}.json`;
     // Android 壳：走原生写入下载目录
-    if (window.AndroidApp && window.AndroidApp.saveFile) {
-      window.AndroidApp.saveFile(`学习记录-${dateKey()}.json`, exportJSON());
-      toast('已导出到下载目录');
+    const saver = nativeBridge(['saveFile']);
+    if (saver) {
+      try {
+        saver.saveFile(filename, payload);
+        toast('已导出到下载目录');
+      } catch (err) {
+        console.error(err);
+        toast('原生导出失败');
+      }
       return;
     }
-    const blob = new Blob([exportJSON()], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `学习记录-${dateKey()}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    const blob = new Blob([payload], { type: 'application/json' });
+    let url = null;
+    try {
+      url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } finally {
+      if (url) setTimeout(() => URL.revokeObjectURL(url), 2000);
+    }
     toast('已导出备份文件');
   } catch (err) {
     console.error(err);
@@ -586,30 +650,18 @@ function doExport() {
 }
 
 /* ---------- 导入：合并 / 覆盖 ---------- */
-function doImport(ctx) {
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.accept = 'application/json,.json';
-  input.addEventListener('change', () => {
-    const file = input.files && input.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const text = String(reader.result || '');
-      let data = null;
-      try { data = JSON.parse(text); } catch (_) { data = null; }
-      // 先做一次结构校验，格式不对就不用让用户白选一次导入方式
-      if (!data || typeof data !== 'object'
-        || (!Array.isArray(data.subjects) && !Array.isArray(data.sessions))) {
-        toast('备份文件格式不对');
-        return;
-      }
-      openImportModeSheet(text, data, ctx);
-    };
-    reader.onerror = () => toast('读取文件失败');
-    reader.readAsText(file);
-  });
-  input.click();
+async function doImport(ctx) {
+  const text = await pickFileText('application/json,.json');
+  if (text == null) return;
+  let data = null;
+  try { data = JSON.parse(text); } catch (_) { data = null; }
+  // 先做一次结构校验，格式不对就不用让用户白选一次导入方式
+  if (!data || typeof data !== 'object'
+    || (!Array.isArray(data.subjects) && !Array.isArray(data.sessions))) {
+    toast('备份文件格式不对');
+    return;
+  }
+  openImportModeSheet(text, data, ctx);
 }
 
 function openImportModeSheet(text, data, ctx) {
@@ -668,34 +720,25 @@ function openImportModeSheet(text, data, ctx) {
 }
 
 /* ---------- 导入 CSV（v1.11） ---------- */
-function doImportCSV(ctx) {
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.accept = '.csv,text/csv';
-  input.addEventListener('change', () => {
-    const file = input.files && input.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const text = String(reader.result || '');
-      let parsed = null;
-      try { parsed = csvToRecords(text); } catch (err) { console.error(err); toast('CSV 解析失败'); return; }
-      if (!parsed.records.length) {
-        toast(parsed.skipped.length ? '没有可导入的记录（' + parsed.skipped.length + ' 行被跳过）' : 'CSV 里没有记录');
-        return;
-      }
-      openCsvImportSheet(parsed, ctx);
-    };
-    reader.onerror = () => toast('读取文件失败');
-    reader.readAsText(file);
-  });
-  input.click();
+async function doImportCSV(ctx) {
+  const text = await pickFileText('.csv,text/csv');
+  if (text == null) return;
+  let parsed = null;
+  try { parsed = csvToRecords(text); } catch (err) { console.error(err); toast('CSV 解析失败'); return; }
+  if (!parsed || !Array.isArray(parsed.records)) { toast('CSV 解析失败'); return; }
+  if (!parsed.records.length) {
+    const skipped = Array.isArray(parsed.skipped) ? parsed.skipped : [];
+    toast(skipped.length ? '没有可导入的记录（' + skipped.length + ' 行被跳过）' : 'CSV 里没有记录');
+    return;
+  }
+  openCsvImportSheet(parsed, ctx);
 }
 
 function openCsvImportSheet(parsed, ctx) {
-  const { records, skipped } = parsed;
+  const records = Array.isArray(parsed.records) ? parsed.records : [];
+  const skipped = Array.isArray(parsed.skipped) ? parsed.skipped : [];
   const reasonCount = {};
-  skipped.forEach((s) => { reasonCount[s.reason] = (reasonCount[s.reason] || 0) + 1; });
+  skipped.forEach((s) => { const r = (s && s.reason) || '格式错误'; reasonCount[r] = (reasonCount[r] || 0) + 1; });
   const reasonText = Object.keys(reasonCount).map((k) => k + ' ' + reasonCount[k] + ' 行').join('、');
   const totalMin = records.reduce((n, r) => n + r.minutes, 0);
   const subjectNames = [...new Set(records.map((r) => r.subjectName).filter(Boolean))];
@@ -735,27 +778,22 @@ function auditSummary(a) {
 
 function openAuditSheet(ctx) {
   const a = auditData();
+  const fixRow = (fix, icon, title, sub) => '<button class="row" type="button" data-fix="' + fix + '">'
+    + '<div class="row-ic">' + icon + '</div>'
+    + '<div class="row-main"><div class="row-title">' + title + '</div><div class="row-sub">' + sub + '</div></div>'
+    + '<div class="row-chev">›</div></button>';
   const rows = [];
   if (a.duplicateCount) {
-    rows.push('<button class="row" type="button" data-fix="dup">'
-      + '<div class="row-ic">🧬</div>'
-      + '<div class="row-main"><div class="row-title">重复记录</div><div class="row-sub">'
-      + a.duplicates.length + ' 组，可清理 ' + a.duplicateCount + ' 条（保留最早一条）</div></div>'
-      + '<div class="row-chev">›</div></button>');
+    rows.push(fixRow('dup', '🧬', '重复记录',
+      a.duplicates.length + ' 组，可清理 ' + a.duplicateCount + ' 条（保留最早一条）'));
   }
   if (a.orphan.length) {
-    rows.push('<button class="row" type="button" data-fix="orphan">'
-      + '<div class="row-ic">🪢</div>'
-      + '<div class="row-main"><div class="row-title">孤儿记录</div><div class="row-sub">'
-      + a.orphan.length + ' 条记录的科目已不存在</div></div>'
-      + '<div class="row-chev">›</div></button>');
+    rows.push(fixRow('orphan', '🪢', '孤儿记录',
+      a.orphan.length + ' 条记录的科目已不存在'));
   }
   if (a.abnormal.length) {
-    rows.push('<button class="row" type="button" data-fix="abnormal">'
-      + '<div class="row-ic">⏳</div>'
-      + '<div class="row-main"><div class="row-title">异常时长</div><div class="row-sub">'
-      + a.abnormal.length + ' 条记录的时长不在 0–24 小时之间</div></div>'
-      + '<div class="row-chev">›</div></button>');
+    rows.push(fixRow('abnormal', '⏳', '异常时长',
+      a.abnormal.length + ' 条记录的时长不在 0–24 小时之间'));
   }
   const desc = a.total
     ? '发现 <b>' + a.total + '</b> 处可疑数据。修复前会自动存一份「体检修复前保护」快照，弄错了可以在「备份快照」里找回。'
@@ -805,8 +843,7 @@ function backupCount() {
 
 /* 快照时间：x月x日 HH:MM */
 function snapshotWhen(b) {
-  const d = new Date(b.backupAt || Date.now());
-  return monthDayCN(d) + ' ' + hhmm(b.backupAt || Date.now());
+  return fmtWhen(b && b.backupAt);
 }
 
 function snapshotSessions(b) {
@@ -818,7 +855,7 @@ function snapshotSessions(b) {
 function backupRestoreText() {
   const b = listBackups()[0];
   if (!b) return '暂无快照';
-  return snapshotWhen(b) + ' · ' + snapshotSessions(b) + ' 条记录';
+  return whenAndCount(b.backupAt, snapshotSessions(b));
 }
 
 function backupListHTML() {
@@ -915,8 +952,7 @@ function trashReasonText(reason) {
 }
 
 function trashWhen(at) {
-  const ts = Number(at) || Date.now();
-  return monthDayCN(new Date(ts)) + ' ' + hhmm(ts);
+  return fmtWhen(at);
 }
 
 function trashSessionName(s, fallbackName) {

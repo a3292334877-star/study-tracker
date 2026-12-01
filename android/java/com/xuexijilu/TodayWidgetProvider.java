@@ -34,19 +34,25 @@ public class TodayWidgetProvider extends AppWidgetProvider {
 
     /** JS 桥 updateWidget(minutes, streak)：先存数字，再重画。 */
     public static void push(Context context, String minutes, String streak) {
+        if (context == null) return;
         try {
+            int safeMinutes = parse(minutes);
+            int safeStreak = parse(streak);
             SharedPreferences sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             sp.edit()
-                    .putString(KEY_MINUTES, String.valueOf(parse(minutes)))
-                    .putString(KEY_STREAK, String.valueOf(parse(streak)))
+                    .putString(KEY_MINUTES, String.valueOf(safeMinutes))
+                    .putString(KEY_STREAK, String.valueOf(safeStreak))
                     .putString(KEY_DATE, today())
-                    .apply();
-        } catch (Throwable ignored) {}
-        updateAll(context);
+                    .commit();
+            updateAll(context);
+        } catch (Throwable t) {
+            Log.w("xuexijilu", "pushWidget failed", t);
+        }
     }
 
     /** 重画桌面上的全部小组件实例。 */
     public static void updateAll(Context context) {
+        if (context == null) return;
         try {
             AppWidgetManager manager = AppWidgetManager.getInstance(context);
             if (manager == null) return;

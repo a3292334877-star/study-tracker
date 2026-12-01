@@ -34,6 +34,16 @@ function deltaInfo(s) {
   return { text: s.minutes > 0 ? '新的开始' : '', kind: 'flat' };
 }
 
+function barColumns(bars, peakIdx, floor, labelOf) {
+  const max = Math.max(floor, ...bars);
+  return bars.map((m, i) => {
+    const pct = Math.max(m ? 4 : 2, Math.round((m / max) * 100));
+    return '<div class="chart-col" title="' + labelOf.title(i, m) + '">'
+      + '<div class="chart-bar' + (m ? ' has' : '') + '" style="height:' + pct + '%"></div>'
+      + '<div class="chart-lbl' + (i === peakIdx ? ' on' : '') + '">' + labelOf.label(i) + '</div></div>';
+  }).join('');
+}
+
 export function renderInsights(ctx) {
   const raw = String(ctx.query.range || '30');
   const range = RANGES.find((r) => r.key === raw) || RANGES[0];
@@ -58,21 +68,14 @@ export function renderInsights(ctx) {
   }
 
   const delta = deltaInfo(s);
-  const hourMax = Math.max(30, ...s.hourBars);
-  const weekMax = Math.max(1, ...s.weekdayBars);
-  const hours = s.hourBars.map((m, h) => {
-    const pct = Math.max(m ? 4 : 2, Math.round((m / hourMax) * 100));
-    const lbl = [0, 6, 12, 18, 23].includes(h) ? String(h) : '';
-    return '<div class="chart-col" title="' + h + ' 点 · ' + fmtMinShort(m) + '">'
-      + '<div class="chart-bar' + (m ? ' has' : '') + '" style="height:' + pct + '%"></div>'
-      + '<div class="chart-lbl' + (h === s.peakHour ? ' on' : '') + '">' + lbl + '</div></div>';
-  }).join('');
-  const weekdays = s.weekdayBars.map((m, w) => {
-    const pct = Math.max(m ? 4 : 2, Math.round((m / weekMax) * 100));
-    return '<div class="chart-col" title="' + WEEK[w] + ' · ' + fmtMinShort(m) + '">'
-      + '<div class="chart-bar' + (m ? ' has' : '') + '" style="height:' + pct + '%"></div>'
-      + '<div class="chart-lbl' + (w === s.peakWeekday ? ' on' : '') + '">' + WEEK[w].slice(1) + '</div></div>';
-  }).join('');
+  const hours = barColumns(s.hourBars, s.peakHour, 30, {
+    title: (h, m) => h + ' 点 · ' + fmtMinShort(m),
+    label: (h) => ([0, 6, 12, 18, 23].includes(h) ? String(h) : ''),
+  });
+  const weekdays = barColumns(s.weekdayBars, s.peakWeekday, 1, {
+    title: (w, m) => WEEK[w] + ' · ' + fmtMinShort(m),
+    label: (w) => WEEK[w].slice(1),
+  });
   const subjectMax = Math.max(1, ...s.subjects.map((x) => x.minutes));
   const subjectRows = s.subjects.slice(0, 6).map((x) => '<div class="bar-line">'
     + '<span class="name"><span style="opacity:.85">' + x.emoji + '</span> ' + esc(x.name) + '</span>'

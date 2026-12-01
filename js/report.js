@@ -2,6 +2,205 @@
 import { getState, getSubject, dateKey, addDays, startOfWeek, parseKey } from './store.js';
 import { fmtMinShort, fmtMin } from './util.js';
 
+const POSTER_FONT = '"PingFang SC","Microsoft YaHei",sans-serif';
+const POSTER_WIDTH = 750;
+const POSTER_SCALE = 2;
+const POSTER_CARD_X = 40;
+const POSTER_CARD_WIDTH = POSTER_WIDTH - 80;
+const POSTER_INNER_X = POSTER_CARD_X + 40;
+const POSTER_INNER_WIDTH = POSTER_CARD_WIDTH - 80;
+const POSTER_CARD_Y = 210;
+const WATERMARK = '记录 · 坚持 · 成长 —— 来自「学习记录」';
+
+function finiteSize(value, fallback = 0) {
+  const size = Number(value);
+  return Number.isFinite(size) && size > 0 ? size : fallback;
+}
+
+function beginPoster(canvas, height, title, subtitle) {
+  if (!canvas || typeof canvas.getContext !== 'function') return null;
+  const safeHeight = finiteSize(height, POSTER_CARD_Y + 120);
+  let ctx;
+  try {
+    canvas.width = Math.max(1, Math.round(POSTER_WIDTH * POSTER_SCALE));
+    canvas.height = Math.max(1, Math.round(safeHeight * POSTER_SCALE));
+    ctx = canvas.getContext('2d');
+  } catch (_) {
+    return null;
+  }
+  if (!ctx) return null;
+  ctx.save();
+  ctx.scale(POSTER_SCALE, POSTER_SCALE);
+  ctx.textBaseline = 'alphabetic';
+
+  const bg = ctx.createLinearGradient(0, 0, 0, safeHeight);
+  bg.addColorStop(0, '#4f6df5');
+  bg.addColorStop(0.55, '#7d5cff');
+  bg.addColorStop(1, '#5b4bd8');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, POSTER_WIDTH, safeHeight);
+
+  ctx.globalAlpha = 0.12;
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.arc(660, 96, 170, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(60, safeHeight - 130, 150, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = 1;
+
+  drawText(ctx, title, POSTER_WIDTH / 2, 78, {
+    font: `500 26px ${POSTER_FONT}`, color: 'rgba(255,255,255,0.92)', align: 'center', maxWidth: POSTER_WIDTH - 80,
+  });
+  drawText(ctx, subtitle, POSTER_WIDTH / 2, 140, {
+    font: `700 40px ${POSTER_FONT}`, color: '#ffffff', align: 'center', maxWidth: POSTER_WIDTH - 80,
+  });
+  return ctx;
+}
+
+function finishPoster(ctx, height) {
+  const safeHeight = finiteSize(height, POSTER_CARD_Y + 120);
+  drawText(ctx, WATERMARK, POSTER_WIDTH / 2, safeHeight - 52, {
+    font: `500 24px ${POSTER_FONT}`, color: 'rgba(255,255,255,0.85)', align: 'center', maxWidth: POSTER_WIDTH - 40,
+  });
+  ctx.restore();
+}
+
+function drawPosterCard(ctx, height) {
+  fillRoundRect(ctx, POSTER_CARD_X, POSTER_CARD_Y, POSTER_CARD_WIDTH, finiteSize(height), 32, 'rgba(255,255,255,0.96)');
+}
+
+function truncateText(ctx, value, maxWidth) {
+  const text = String(value ?? '');
+  const width = finiteSize(maxWidth);
+  if (!text || width <= 0) return '';
+  if (ctx.measureText(text).width <= width) return text;
+  const chars = Array.from(text);
+  const ellipsis = '…';
+  if (ctx.measureText(ellipsis).width > width) return '';
+  let low = 0;
+  let high = chars.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (ctx.measureText(chars.slice(0, mid).join('') + ellipsis).width <= width) low = mid;
+    else high = mid - 1;
+  }
+  return chars.slice(0, low).join('') + ellipsis;
+}
+
+function drawText(ctx, value, x, y, options = {}) {
+  ctx.font = options.font || `400 26px ${POSTER_FONT}`;
+  ctx.fillStyle = options.color || '#1a1d2e';
+  ctx.textAlign = options.align || 'left';
+  const text = options.maxWidth == null
+    ? String(value ?? '')
+    : truncateText(ctx, value, options.maxWidth);
+  if (text) ctx.fillText(text, x, y);
+  return text;
+}
+
+function wrapText(ctx, value, maxWidth, maxLines = Infinity) {
+  const text = String(value ?? '');
+  if (!text || finiteSize(maxWidth) <= 0 || maxLines < 1) return [];
+  const lines = [];
+  let line = '';
+  Array.from(text).forEach((char) => {
+    const candidate = line + char;
+    if (line && ctx.measureText(candidate).width > maxWidth) {
+      lines.push(line);
+      line = char === ' ' ? '' : char;
+    } else {
+      line = candidate;
+    }
+  });
+  if (line) lines.push(line);
+  if (lines.length <= maxLines) return lines;
+  const result = lines.slice(0, maxLines);
+  const last = maxLines - 1;
+  result[last] = truncateText(ctx, lines.slice(last).join(''), maxWidth);
+  return result;
+}
+
+function drawSectionHeading(ctx, title, y, trailing = '') {
+  ctx.font = `600 30px ${POSTER_FONT}`;
+  const trailingWidth = trailing ? ctx.measureText(trailing).width : 0;
+  drawText(ctx, title, POSTER_INNER_X, y + 30, {
+    font: `600 30px ${POSTER_FONT}`, maxWidth: POSTER_INNER_WIDTH - trailingWidth - (trailing ? 20 : 0),
+  });
+  if (trailing) {
+    drawText(ctx, trailing, POSTER_INNER_X + POSTER_INNER_WIDTH, y + 30, {
+      font: `700 30px ${POSTER_FONT}`, color: '#4f6df5', align: 'right', maxWidth: POSTER_INNER_WIDTH / 2,
+    });
+  }
+}
+
+function drawStatCards(ctx, stats, y, options = {}) {
+  const items = Array.isArray(stats) ? stats.filter(Boolean) : [];
+  if (!items.length) return;
+  const gap = finiteSize(options.gap, 12);
+  const height = finiteSize(options.height, 118);
+  const width = (POSTER_INNER_WIDTH - gap * (items.length - 1)) / items.length;
+  if (width <= 0) return;
+  items.forEach(([value, label], index) => {
+    const x = POSTER_INNER_X + index * (width + gap);
+    fillRoundRect(ctx, x, y, width, height, 22, '#f4f6fb');
+    drawText(ctx, value, x + width / 2, y + finiteSize(options.valueY, 56), {
+      font: options.valueFont || `700 36px ${POSTER_FONT}`, align: 'center', maxWidth: width - 16,
+    });
+    drawText(ctx, label, x + width / 2, y + finiteSize(options.labelY, 94), {
+      font: options.labelFont || `400 22px ${POSTER_FONT}`, color: '#6b7280', align: 'center', maxWidth: width - 16,
+    });
+  });
+}
+
+function drawHeroMetric(ctx, value, unit, y, options = {}) {
+  const valueFont = options.valueFont || `800 88px ${POSTER_FONT}`;
+  const unitFont = options.unitFont || `500 34px ${POSTER_FONT}`;
+  const gap = options.gap ?? 10;
+  const maxWidth = finiteSize(options.maxWidth, POSTER_INNER_WIDTH);
+  ctx.font = valueFont;
+  const rawValue = String(value ?? '');
+  const rawUnit = String(unit ?? '');
+  ctx.font = unitFont;
+  const rawUnitWidth = ctx.measureText(rawUnit).width;
+  const unitSpace = rawUnit ? Math.min(maxWidth, rawUnitWidth + gap) : 0;
+  ctx.font = valueFont;
+  const renderedValue = truncateText(ctx, rawValue, Math.max(0, maxWidth - unitSpace));
+  const valueWidth = ctx.measureText(renderedValue).width;
+  ctx.font = unitFont;
+  const renderedUnit = rawUnit ? truncateText(ctx, rawUnit, Math.max(0, maxWidth - valueWidth - gap)) : '';
+  const unitWidth = ctx.measureText(renderedUnit).width;
+  const totalWidth = valueWidth + (renderedUnit ? gap + unitWidth : 0);
+  const left = POSTER_WIDTH / 2 - totalWidth / 2;
+  drawText(ctx, renderedValue, left, y, { font: valueFont });
+  if (renderedUnit) drawText(ctx, renderedUnit, left + valueWidth + gap, y, { font: unitFont, color: '#6b7280' });
+}
+
+function drawTagPills(ctx, tags, y) {
+  const names = (Array.isArray(tags) ? tags : []).slice(0, 6);
+  if (!names.length) return;
+  ctx.font = `400 26px ${POSTER_FONT}`;
+  const gap = 12;
+  const padding = 28;
+  const pills = names.map((tag) => {
+    const label = '#' + String(tag?.name ?? tag ?? '');
+    return { label, width: Math.ceil(ctx.measureText(label).width) + padding };
+  });
+  const desiredWidth = pills.reduce((sum, pill) => sum + pill.width, 0);
+  const availableWidth = POSTER_INNER_WIDTH - gap * (pills.length - 1);
+  if (desiredWidth > availableWidth) {
+    const ratio = availableWidth / desiredWidth;
+    pills.forEach((pill) => { pill.width = Math.max(1, Math.floor(pill.width * ratio)); });
+  }
+  let x = POSTER_INNER_X;
+  const lineY = y + 44;
+  pills.forEach((pill) => {
+    fillRoundRect(ctx, x, lineY, pill.width, 36, 18, '#f4f6fb');
+    const label = wrapText(ctx, pill.label, Math.max(0, pill.width - 20), 1)[0] || '';
+    drawText(ctx, label, x + pill.width / 2, lineY + 26, {
+      font: `400 26px ${POSTER_FONT}`, color: '#6b7280', align: 'center',
+    });
+    x += pill.width + gap;
+  });
+}
+
 export function weekData(weekStart = 1, ref = new Date()) {
   const state = getState();
   const start = startOfWeek(ref, weekStart);
@@ -152,14 +351,11 @@ export function weeklyText(d) {
 
 /* Canvas 海报：2x 高清竖版卡片，高度按内容自适应，不重叠 */
 export function drawWeeklyPoster(canvas, d) {
-  const F = '"PingFang SC","Microsoft YaHei",sans-serif';
-  const W = 750;
-  const scale = 2;
-  const CARD_X = 40;
-  const CARD_W = W - 80;
-  const IN_X = CARD_X + 40;
-  const IN_W = CARD_W - 80;
-  const CARD_Y = 210;
+  const F = POSTER_FONT;
+  const W = POSTER_WIDTH;
+  const IN_X = POSTER_INNER_X;
+  const IN_W = POSTER_INNER_WIDTH;
+  const CARD_Y = POSTER_CARD_Y;
   const SEC_HEAD = 46;
   const ROW_H = 72;
   const HL_H = 42;
@@ -180,167 +376,94 @@ export function drawWeeklyPoster(canvas, d) {
   const CARD_H = 34 + contentH + 30;
   const H = CARD_Y + CARD_H + 120;
 
-  canvas.width = W * scale;
-  canvas.height = H * scale;
-  const ctx = canvas.getContext('2d');
-  ctx.save();
-  ctx.scale(scale, scale);
-  ctx.textBaseline = 'alphabetic';
-
-  /* 背景 */
-  const bg = ctx.createLinearGradient(0, 0, 0, H);
-  bg.addColorStop(0, '#4f6df5');
-  bg.addColorStop(0.55, '#7d5cff');
-  bg.addColorStop(1, '#5b4bd8');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, W, H);
-
-  /* 装饰圆 */
-  ctx.globalAlpha = 0.12;
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath(); ctx.arc(660, 96, 170, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.arc(60, H - 130, 150, 0, Math.PI * 2); ctx.fill();
-  ctx.globalAlpha = 1;
-
-  /* 头部（渐变区，卡片之上） */
-  ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255,255,255,0.92)';
-  ctx.font = `500 26px ${F}`;
-  ctx.fillText('我 的 学 习 周 报', W / 2, 78);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = `700 40px ${F}`;
-  ctx.fillText(d.rangeText, W / 2, 140);
-
-  /* 白色卡片 */
-  roundRect(ctx, CARD_X, CARD_Y, CARD_W, CARD_H, 32);
-  ctx.fillStyle = 'rgba(255,255,255,0.96)';
-  ctx.fill();
+  const ctx = beginPoster(canvas, H, '我 的 学 习 周 报', d.rangeText);
+  if (!ctx) return canvas;
+  drawPosterCard(ctx, CARD_H);
 
   let y = CARD_Y + 34;
 
   sections.forEach((sec) => {
     if (sec.kind === 'hero') {
       const t = fmtMin(d.totalMin);
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#9aa1b2';
-      ctx.font = `500 24px ${F}`;
-      ctx.fillText('累计学习', W / 2, y + 28);
+      drawText(ctx, '累计学习', W / 2, y + 28, {
+        font: `500 24px ${F}`, color: '#9aa1b2', align: 'center', maxWidth: IN_W,
+      });
 
-      ctx.font = `800 92px ${F}`;
-      const vw = ctx.measureText(t.value).width;
-      ctx.font = `500 34px ${F}`;
-      const uw = ctx.measureText(t.unit).width;
-      const totalW = vw + 12 + uw;
-      const left = W / 2 - totalW / 2;
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#1a1d2e';
-      ctx.font = `800 92px ${F}`;
-      ctx.fillText(t.value, left, y + 150);
-      ctx.fillStyle = '#6b7280';
-      ctx.font = `500 34px ${F}`;
-      ctx.fillText(t.unit, left + vw + 12, y + 150);
+      drawHeroMetric(ctx, t.value, t.unit, y + 150, {
+        valueFont: `800 92px ${F}`, unitFont: `500 34px ${F}`, gap: 12,
+      });
     } else if (sec.kind === 'stats') {
       const stats = [
         [String(d.count), '学习记录'],
         [String(d.activeDays), '学习天数'],
         [fmtMinShort(d.avg), '日均时长'],
       ];
-      const gap = 14;
-      const bw = (IN_W - gap * 2) / 3;
-      stats.forEach(([v, label], i) => {
-        const bx = IN_X + i * (bw + gap);
-        ctx.fillStyle = '#f4f6fb';
-        roundRect(ctx, bx, y, bw, 128, 22);
-        ctx.fill();
-        ctx.textAlign = 'center';
-        ctx.fillStyle = '#1a1d2e';
-        ctx.font = `700 44px ${F}`;
-        ctx.fillText(v, bx + bw / 2, y + 62);
-        ctx.fillStyle = '#6b7280';
-        ctx.font = `400 24px ${F}`;
-        ctx.fillText(label, bx + bw / 2, y + 102);
+      drawStatCards(ctx, stats, y, {
+        gap: 14, height: 128, valueY: 62, labelY: 102,
+        valueFont: `700 44px ${F}`, labelFont: `400 24px ${F}`,
       });
     } else if (sec.kind === 'goal') {
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#1a1d2e';
-      ctx.font = `600 30px ${F}`;
-      ctx.fillText('🎯 周目标达成', IN_X, y + 30);
-      ctx.textAlign = 'right';
-      ctx.fillStyle = '#4f6df5';
-      ctx.font = `700 30px ${F}`;
-      ctx.fillText(`${d.goalMet}/${d.goalTotal} 个科目`, IN_X + IN_W, y + 30);
+      drawSectionHeading(ctx, '🎯 周目标达成', y, `${d.goalMet}/${d.goalTotal} 个科目`);
 
       let r = y + SEC_HEAD;
       goals.forEach((s) => {
         const pct = Math.min(100, Math.round((s.min / s.goalMinWeek) * 100));
-        ctx.textAlign = 'left';
-        ctx.fillStyle = '#374151';
         ctx.font = `500 26px ${F}`;
-        ctx.fillText(`${s.emoji} ${s.name}`, IN_X, r + 28);
-        ctx.textAlign = 'right';
-        ctx.fillStyle = pct >= 100 ? '#12b76a' : '#6b7280';
-        ctx.fillText(`${fmtMinShort(s.min)} · ${pct}%`, IN_X + IN_W, r + 28);
+        const value = `${fmtMinShort(s.min)} · ${pct}%`;
+        const valueWidth = ctx.measureText(value).width;
+        drawText(ctx, `${s.emoji} ${s.name}`, IN_X, r + 28, {
+          font: `500 26px ${F}`, color: '#374151', maxWidth: IN_W - valueWidth - 20,
+        });
+        drawText(ctx, value, IN_X + IN_W, r + 28, {
+          font: `500 26px ${F}`, color: pct >= 100 ? '#12b76a' : '#6b7280', align: 'right', maxWidth: IN_W / 2,
+        });
         drawBar(ctx, IN_X, r + 42, IN_W, 12, pct / 100, pct >= 100 ? '#12b76a' : s.color);
         r += ROW_H;
       });
     } else if (sec.kind === 'dist') {
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#1a1d2e';
-      ctx.font = `600 30px ${F}`;
-      ctx.fillText('📚 科目分布', IN_X, y + 30);
+      drawSectionHeading(ctx, '📚 科目分布', y);
 
       const maxMin = Math.max(1, ...dist.map((s) => s.min));
       let r = y + SEC_HEAD;
       dist.forEach((s) => {
-        ctx.textAlign = 'left';
-        ctx.fillStyle = '#374151';
         ctx.font = `500 26px ${F}`;
-        ctx.fillText(`${s.emoji} ${s.name}`, IN_X, r + 28);
-        ctx.textAlign = 'right';
-        ctx.fillStyle = '#6b7280';
-        ctx.fillText(fmtMinShort(s.min), IN_X + IN_W, r + 28);
+        const value = fmtMinShort(s.min);
+        const valueWidth = ctx.measureText(value).width;
+        drawText(ctx, `${s.emoji} ${s.name}`, IN_X, r + 28, {
+          font: `500 26px ${F}`, color: '#374151', maxWidth: IN_W - valueWidth - 20,
+        });
+        drawText(ctx, value, IN_X + IN_W, r + 28, {
+          font: `500 26px ${F}`, color: '#6b7280', align: 'right', maxWidth: IN_W / 2,
+        });
         drawBar(ctx, IN_X, r + 42, IN_W, 12, s.min / maxMin, s.color);
         r += ROW_H;
       });
     } else if (sec.kind === 'hl') {
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#1a1d2e';
-      ctx.font = `600 30px ${F}`;
-      ctx.fillText('✏️ 本周学了', IN_X, y + 30);
+      drawSectionHeading(ctx, '✏️ 本周学了', y);
 
       let r = y + SEC_HEAD;
       highlights.forEach((hl) => {
-        ctx.fillStyle = '#4b5563';
-        ctx.font = `400 26px ${F}`;
-        const text = hl.length > 16 ? hl.slice(0, 15) + '…' : hl;
-        ctx.fillText('· ' + text, IN_X + 4, r + 30);
+        drawText(ctx, '· ' + hl, IN_X + 4, r + 30, {
+          font: `400 26px ${F}`, color: '#4b5563', maxWidth: IN_W - 4,
+        });
         r += HL_H;
       });
     }
     y += sec.h;
   });
 
-  /* 底部水印 */
-  ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255,255,255,0.85)';
-  ctx.font = `500 24px ${F}`;
-  ctx.fillText('记录 · 坚持 · 成长 —— 来自「学习记录」', W / 2, H - 52);
-
-  ctx.restore();
+  finishPoster(ctx, H);
   return canvas;
 }
 
 /* 打卡分享卡：构图沿用周报海报（先按内容算高度、圆角白卡、渐变底、固定安全边距）
    data: { streak, longest, totalMin, days:[{key,date,minutes}] } */
 export function drawStreakCard(canvas, d) {
-  const F = '"PingFang SC","Microsoft YaHei",sans-serif';
-  const W = 750;
-  const scale = 2;
-  const CARD_X = 40;
-  const CARD_W = W - 80;
-  const IN_X = CARD_X + 40;
-  const IN_W = CARD_W - 80;
-  const CARD_Y = 210;
+  const F = POSTER_FONT;
+  const W = POSTER_WIDTH;
+  const IN_X = POSTER_INNER_X;
+  const IN_W = POSTER_INNER_WIDTH;
+  const CARD_Y = POSTER_CARD_Y;
   const SEC_HEAD = 46;
   const CHART_H = 200;
   const WEEK_CN = ['日', '一', '二', '三', '四', '五', '六'];
@@ -360,91 +483,34 @@ export function drawStreakCard(canvas, d) {
   const CARD_H = 34 + contentH + 30;
   const H = CARD_Y + CARD_H + 120;
 
-  canvas.width = W * scale;
-  canvas.height = H * scale;
-  const ctx = canvas.getContext('2d');
+  const ctx = beginPoster(canvas, H, '我 的 连 续 打 卡', '每天一点点，也算数');
   if (!ctx) return canvas;
-  ctx.save();
-  ctx.scale(scale, scale);
-  ctx.textBaseline = 'alphabetic';
-
-  /* 背景：与周报海报同一套渐变 + 装饰圆 */
-  const bg = ctx.createLinearGradient(0, 0, 0, H);
-  bg.addColorStop(0, '#4f6df5');
-  bg.addColorStop(0.55, '#7d5cff');
-  bg.addColorStop(1, '#5b4bd8');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, W, H);
-
-  ctx.globalAlpha = 0.12;
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath(); ctx.arc(660, 96, 170, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.arc(60, H - 130, 150, 0, Math.PI * 2); ctx.fill();
-  ctx.globalAlpha = 1;
-
-  /* 头部（渐变区，卡片之上） */
-  ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255,255,255,0.92)';
-  ctx.font = `500 26px ${F}`;
-  ctx.fillText('我 的 连 续 打 卡', W / 2, 78);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = `700 40px ${F}`;
-  ctx.fillText('每天一点点，也算数', W / 2, 140);
-
-  /* 白色卡片 */
-  roundRect(ctx, CARD_X, CARD_Y, CARD_W, CARD_H, 32);
-  ctx.fillStyle = 'rgba(255,255,255,0.96)';
-  ctx.fill();
+  drawPosterCard(ctx, CARD_H);
 
   let y = CARD_Y + 34;
 
   sections.forEach((sec) => {
     if (sec.kind === 'hero') {
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#9aa1b2';
-      ctx.font = `500 24px ${F}`;
-      ctx.fillText('连续打卡', W / 2, y + 28);
+      drawText(ctx, '连续打卡', W / 2, y + 28, {
+        font: `500 24px ${F}`, color: '#9aa1b2', align: 'center', maxWidth: IN_W,
+      });
 
       /* 大数字 + 单位（量宽后居中，和海报里的时长排版一致） */
-      const num = String(streakDays);
-      ctx.font = `800 92px ${F}`;
-      const nw = ctx.measureText(num).width;
-      ctx.font = `500 34px ${F}`;
-      const uw = ctx.measureText('天').width;
-      const left = W / 2 - (nw + 12 + uw) / 2;
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#1a1d2e';
-      ctx.font = `800 92px ${F}`;
-      ctx.fillText(num, left, y + 150);
-      ctx.fillStyle = '#6b7280';
-      ctx.font = `500 34px ${F}`;
-      ctx.fillText('天', left + nw + 12, y + 150);
+      drawHeroMetric(ctx, streakDays, '天', y + 150, {
+        valueFont: `800 92px ${F}`, unitFont: `500 34px ${F}`, gap: 12,
+      });
     } else if (sec.kind === 'stats') {
       const stats = [
         [`${longest} 天`, '最长连续'],
         [fmtMinShort(totalMin), '累计学习'],
       ];
-      const gap = 14;
-      const bw = (IN_W - gap) / 2;
-      stats.forEach(([v, label], i) => {
-        const bx = IN_X + i * (bw + gap);
-        ctx.fillStyle = '#f4f6fb';
-        roundRect(ctx, bx, y, bw, 128, 22);
-        ctx.fill();
-        ctx.textAlign = 'center';
-        ctx.fillStyle = '#1a1d2e';
-        ctx.font = `700 44px ${F}`;
-        ctx.fillText(v, bx + bw / 2, y + 62);
-        ctx.fillStyle = '#6b7280';
-        ctx.font = `400 24px ${F}`;
-        ctx.fillText(label, bx + bw / 2, y + 102);
+      drawStatCards(ctx, stats, y, {
+        gap: 14, height: 128, valueY: 62, labelY: 102,
+        valueFont: `700 44px ${F}`, labelFont: `400 24px ${F}`,
       });
     } else if (sec.kind === 'week') {
       /* 最近 7 天迷你柱状 */
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#1a1d2e';
-      ctx.font = `600 30px ${F}`;
-      ctx.fillText('最近 7 天', IN_X, y + 30);
+      drawSectionHeading(ctx, '最近 7 天', y);
 
       const n = days.length;
       const gapB = 12;
@@ -456,31 +522,22 @@ export function drawStreakCard(canvas, d) {
         const bh = min > 0 ? Math.max(12, Math.round((min / maxMin) * 96)) : 6;
         const bx = IN_X + i * (bw + gapB);
         const dt = day.date ? new Date(day.date) : parseKey(day.key);
-        ctx.fillStyle = min > 0 ? '#4f6df5' : '#eef0f7';
-        roundRect(ctx, bx, baseY - bh, bw, bh, Math.min(10, bw / 2));
-        ctx.fill();
-        ctx.textAlign = 'center';
-        ctx.fillStyle = min > 0 ? '#6b7280' : '#c2c8d6';
-        ctx.font = `500 24px ${F}`;
-        ctx.fillText(WEEK_CN[dt.getDay()], bx + bw / 2, baseY + 34);
+        fillRoundRect(ctx, bx, baseY - bh, bw, bh, Math.min(10, bw / 2), min > 0 ? '#4f6df5' : '#eef0f7');
+        drawText(ctx, WEEK_CN[dt.getDay()], bx + bw / 2, baseY + 34, {
+          font: `500 24px ${F}`, color: min > 0 ? '#6b7280' : '#c2c8d6', align: 'center', maxWidth: bw,
+        });
         if (min > 0) {
           /* 数值标签贴在柱顶上方 14px，柱高上限 96 保证不会顶到小标题 */
-          ctx.fillStyle = '#9aa1b2';
-          ctx.font = `500 20px ${F}`;
-          ctx.fillText(fmtMinShort(min), bx + bw / 2, baseY - bh - 14);
+          drawText(ctx, fmtMinShort(min), bx + bw / 2, baseY - bh - 14, {
+            font: `500 20px ${F}`, color: '#9aa1b2', align: 'center', maxWidth: bw + gapB,
+          });
         }
       });
     }
     y += sec.h;
   });
 
-  /* 底部水印 */
-  ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255,255,255,0.85)';
-  ctx.font = `500 24px ${F}`;
-  ctx.fillText('记录 · 坚持 · 成长 —— 来自「学习记录」', W / 2, H - 52);
-
-  ctx.restore();
+  finishPoster(ctx, H);
   return canvas;
 }
 
@@ -492,14 +549,11 @@ export function streakFilename(d) {
 
 /* 年度海报（v1.14）：2x 竖版长图，月度柱 + 科目排行 + 年度标签 */
 export function drawYearPoster(canvas, d) {
-  const F = '"PingFang SC","Microsoft YaHei",sans-serif';
-  const W = 750;
-  const scale = 2;
-  const CARD_X = 40;
-  const CARD_W = W - 80;
-  const IN_X = CARD_X + 40;
-  const IN_W = CARD_W - 80;
-  const CARD_Y = 210;
+  const F = POSTER_FONT;
+  const W = POSTER_WIDTH;
+  const IN_X = POSTER_INNER_X;
+  const IN_W = POSTER_INNER_WIDTH;
+  const CARD_Y = POSTER_CARD_Y;
   const SEC_HEAD = 46;
   const ROW_H = 64;
 
@@ -515,88 +569,31 @@ export function drawYearPoster(canvas, d) {
   const CARD_H = 34 + contentH + 30;
   const H = CARD_Y + CARD_H + 120;
 
-  canvas.width = W * scale;
-  canvas.height = H * scale;
-  const ctx = canvas.getContext('2d');
-  ctx.save();
-  ctx.scale(scale, scale);
-  ctx.textBaseline = 'alphabetic';
-
-  const bg = ctx.createLinearGradient(0, 0, 0, H);
-  bg.addColorStop(0, '#4f6df5');
-  bg.addColorStop(0.55, '#7d5cff');
-  bg.addColorStop(1, '#5b4bd8');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, W, H);
-
-  ctx.globalAlpha = 0.12;
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath(); ctx.arc(660, 96, 170, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.arc(60, H - 130, 150, 0, Math.PI * 2); ctx.fill();
-  ctx.globalAlpha = 1;
-
-  ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255,255,255,0.92)';
-  ctx.font = `500 26px ${F}`;
-  ctx.fillText('我 的 年 度 回 顾', W / 2, 78);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = `700 40px ${F}`;
-  ctx.fillText(d.year + ' 年', W / 2, 140);
-
-  roundRect(ctx, CARD_X, CARD_Y, CARD_W, CARD_H, 32);
-  ctx.fillStyle = 'rgba(255,255,255,0.96)';
-  ctx.fill();
+  const ctx = beginPoster(canvas, H, '我 的 年 度 回 顾', d.year + ' 年');
+  if (!ctx) return canvas;
+  drawPosterCard(ctx, CARD_H);
 
   let y = CARD_Y + 34;
 
   sections.forEach((sec) => {
     if (sec.kind === 'hero') {
       const t = fmtMin(d.totalMin);
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#9aa1b2';
-      ctx.font = `500 26px ${F}`;
-      ctx.fillText('年 度 累 计 学 习', W / 2, y + 34);
-      const nw = (ctx.font = `800 88px ${F}`, ctx.measureText(t.value).width);
-      ctx.font = `500 34px ${F}`;
-      const uw = ctx.measureText(t.unit).width;
-      const left = W / 2 - (nw + 10 + uw) / 2;
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#1a1d2e';
-      ctx.font = `800 88px ${F}`;
-      ctx.fillText(t.value, left, y + 140);
-      ctx.fillStyle = '#6b7280';
-      ctx.font = `500 34px ${F}`;
-      ctx.fillText(t.unit, left + nw + 10, y + 140);
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#9aa1b2';
-      ctx.font = `400 24px ${F}`;
-      ctx.fillText(d.count + ' 条记录 · 学习 ' + d.activeDays + ' 天', W / 2, y + 178);
+      drawText(ctx, '年 度 累 计 学 习', W / 2, y + 34, {
+        font: `500 26px ${F}`, color: '#9aa1b2', align: 'center', maxWidth: IN_W,
+      });
+      drawHeroMetric(ctx, t.value, t.unit, y + 140);
+      drawText(ctx, d.count + ' 条记录 · 学习 ' + d.activeDays + ' 天', W / 2, y + 178, {
+        font: `400 24px ${F}`, color: '#9aa1b2', align: 'center', maxWidth: IN_W,
+      });
     } else if (sec.kind === 'stats') {
       const cells = [
         [d.activeDays + ' 天', '学习天数'],
         [d.longest + ' 天', '最长连续'],
         [fmtMinShort(d.bestDay ? d.bestDay.min : 0), '最佳单日'],
       ];
-      const gap = 12;
-      const bw = (IN_W - gap * 2) / 3;
-      cells.forEach(([v, label], i) => {
-        const bx = IN_X + i * (bw + gap);
-        ctx.fillStyle = '#f4f6fb';
-        roundRect(ctx, bx, y, bw, 118, 22);
-        ctx.fill();
-        ctx.textAlign = 'center';
-        ctx.fillStyle = '#1a1d2e';
-        ctx.font = `700 36px ${F}`;
-        ctx.fillText(v, bx + bw / 2, y + 56);
-        ctx.fillStyle = '#6b7280';
-        ctx.font = `400 22px ${F}`;
-        ctx.fillText(label, bx + bw / 2, y + 94);
-      });
+      drawStatCards(ctx, cells, y);
     } else if (sec.kind === 'month') {
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#1a1d2e';
-      ctx.font = `600 30px ${F}`;
-      ctx.fillText('月度节奏', IN_X, y + 30);
+      drawSectionHeading(ctx, '月度节奏', y);
       const n = 12;
       const gapB = 10;
       const bw = (IN_W - gapB * (n - 1)) / n;
@@ -605,64 +602,45 @@ export function drawYearPoster(canvas, d) {
       d.byMonth.forEach((m, i) => {
         const bh = m.min > 0 ? Math.max(14, Math.round((m.min / maxMin) * 104)) : 6;
         const bx = IN_X + i * (bw + gapB);
-        ctx.fillStyle = m.min > 0 ? '#4f6df5' : '#eef0f7';
-        roundRect(ctx, bx, baseY - bh, bw, bh, Math.min(8, bw / 2));
-        ctx.fill();
-        ctx.textAlign = 'center';
-        ctx.fillStyle = m.min > 0 ? '#6b7280' : '#c2c8d6';
-        ctx.font = `500 20px ${F}`;
-        ctx.fillText(String(i + 1), bx + bw / 2, baseY + 26);
+        fillRoundRect(ctx, bx, baseY - bh, bw, bh, Math.min(8, bw / 2), m.min > 0 ? '#4f6df5' : '#eef0f7');
+        drawText(ctx, i + 1, bx + bw / 2, baseY + 26, {
+          font: `500 20px ${F}`, color: m.min > 0 ? '#6b7280' : '#c2c8d6', align: 'center', maxWidth: bw,
+        });
       });
     } else if (sec.kind === 'subs') {
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#1a1d2e';
-      ctx.font = `600 30px ${F}`;
-      ctx.fillText('科目排行', IN_X, y + 30);
+      drawSectionHeading(ctx, '科目排行', y);
       const maxSub = Math.max(1, ...subs.map((s) => s.min));
       subs.forEach((s, i) => {
         const ry = y + SEC_HEAD + i * ROW_H;
-        ctx.textAlign = 'left';
-        ctx.fillStyle = '#1a1d2e';
         ctx.font = `500 26px ${F}`;
-        ctx.fillText((s.emoji || '📘') + ' ' + s.name, IN_X, ry + 30);
-        ctx.textAlign = 'right';
-        ctx.fillStyle = '#6b7280';
-        ctx.font = `500 24px ${F}`;
-        ctx.fillText(fmtMinShort(s.min), IN_X + IN_W, ry + 30);
+        const value = fmtMinShort(s.min);
+        const valueWidth = ctx.measureText(value).width;
+        drawText(ctx, (s.emoji || '📘') + ' ' + s.name, IN_X, ry + 30, {
+          font: `500 26px ${F}`, maxWidth: IN_W - valueWidth - 20,
+        });
+        drawText(ctx, value, IN_X + IN_W, ry + 30, {
+          font: `500 24px ${F}`, color: '#6b7280', align: 'right', maxWidth: IN_W / 2,
+        });
         drawBar(ctx, IN_X, ry + 42, IN_W, 12, s.min / maxSub, s.color || '#4f6df5');
       });
     } else if (sec.kind === 'tags') {
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#1a1d2e';
-      ctx.font = `600 30px ${F}`;
-      ctx.fillText('常用标签', IN_X, y + 30);
-      ctx.fillStyle = '#6b7280';
-      ctx.font = `400 26px ${F}`;
-      const txt = d.tags.slice(0, 6).map((t) => '#' + t.name).join('   ');
-      ctx.fillText(txt, IN_X, y + 74, IN_W);
+      drawSectionHeading(ctx, '常用标签', y);
+      drawTagPills(ctx, d.tags, y);
     }
     y += sec.h;
   });
 
-  ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255,255,255,0.85)';
-  ctx.font = `500 24px ${F}`;
-  ctx.fillText('记录 · 坚持 · 成长 —— 来自「学习记录」', W / 2, H - 52);
-
-  ctx.restore();
+  finishPoster(ctx, H);
   return canvas;
 }
 
 /* 月度海报（v1.26）：2x 竖版长图，本月日历 + 科目排行 + 月度目标 */
 export function drawMonthPoster(canvas, d) {
-  const F = '"PingFang SC","Microsoft YaHei",sans-serif';
-  const W = 750;
-  const scale = 2;
-  const CARD_X = 40;
-  const CARD_W = W - 80;
-  const IN_X = CARD_X + 40;
-  const IN_W = CARD_W - 80;
-  const CARD_Y = 210;
+  const F = POSTER_FONT;
+  const W = POSTER_WIDTH;
+  const IN_X = POSTER_INNER_X;
+  const IN_W = POSTER_INNER_WIDTH;
+  const CARD_Y = POSTER_CARD_Y;
   const SEC_HEAD = 46;
   const WEEK_CN = ['日', '一', '二', '三', '四', '五', '六'];
   const CELL_H = 46;
@@ -685,93 +663,34 @@ export function drawMonthPoster(canvas, d) {
   const CARD_H = 34 + contentH + 30;
   const H = CARD_Y + CARD_H + 120;
 
-  canvas.width = W * scale;
-  canvas.height = H * scale;
-  const ctx = canvas.getContext('2d');
+  const ctx = beginPoster(canvas, H, '我 的 学 习 月 报', d.label);
   if (!ctx) return canvas;
-  ctx.save();
-  ctx.scale(scale, scale);
-  ctx.textBaseline = 'alphabetic';
-
-  const bg = ctx.createLinearGradient(0, 0, 0, H);
-  bg.addColorStop(0, '#4f6df5');
-  bg.addColorStop(0.55, '#7d5cff');
-  bg.addColorStop(1, '#5b4bd8');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, W, H);
-
-  ctx.globalAlpha = 0.12;
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath(); ctx.arc(660, 96, 170, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.arc(60, H - 130, 150, 0, Math.PI * 2); ctx.fill();
-  ctx.globalAlpha = 1;
-
-  ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255,255,255,0.92)';
-  ctx.font = `500 26px ${F}`;
-  ctx.fillText('我 的 学 习 月 报', W / 2, 78);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = `700 40px ${F}`;
-  ctx.fillText(d.label, W / 2, 140);
-
-  roundRect(ctx, CARD_X, CARD_Y, CARD_W, CARD_H, 32);
-  ctx.fillStyle = 'rgba(255,255,255,0.96)';
-  ctx.fill();
+  drawPosterCard(ctx, CARD_H);
 
   let y = CARD_Y + 34;
 
   sections.forEach((sec) => {
     if (sec.kind === 'hero') {
       const t = fmtMin(d.totalMin);
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#9aa1b2';
-      ctx.font = `500 26px ${F}`;
-      ctx.fillText('本 月 累 计 学 习', W / 2, y + 30);
-      const nw = (ctx.font = `800 88px ${F}`, ctx.measureText(t.value).width);
-      ctx.font = `500 34px ${F}`;
-      const uw = ctx.measureText(t.unit).width;
-      const left = W / 2 - (nw + 10 + uw) / 2;
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#1a1d2e';
-      ctx.font = `800 88px ${F}`;
-      ctx.fillText(t.value, left, y + 136);
-      ctx.fillStyle = '#6b7280';
-      ctx.font = `500 34px ${F}`;
-      ctx.fillText(t.unit, left + nw + 10, y + 136);
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#9aa1b2';
-      ctx.font = `400 24px ${F}`;
-      ctx.fillText(d.count + ' 条记录 · 学习 ' + d.activeDays + ' 天 · 平均每学 ' + fmtMinShort(d.avgPerActive), W / 2, y + 174);
+      drawText(ctx, '本 月 累 计 学 习', W / 2, y + 30, {
+        font: `500 26px ${F}`, color: '#9aa1b2', align: 'center', maxWidth: IN_W,
+      });
+      drawHeroMetric(ctx, t.value, t.unit, y + 136);
+      drawText(ctx, d.count + ' 条记录 · 学习 ' + d.activeDays + ' 天 · 平均每学 ' + fmtMinShort(d.avgPerActive), W / 2, y + 174, {
+        font: `400 24px ${F}`, color: '#9aa1b2', align: 'center', maxWidth: IN_W,
+      });
     } else if (sec.kind === 'stats') {
       const cells = [
         [d.activeDays + ' 天', '学习天数'],
         [d.goalMetDays + ' 天', '目标达标'],
         [d.longest + ' 天', '最长连续'],
       ];
-      const gap = 12;
-      const bw = (IN_W - gap * 2) / 3;
-      cells.forEach(([v, label], i) => {
-        const bx = IN_X + i * (bw + gap);
-        ctx.fillStyle = '#f4f6fb';
-        roundRect(ctx, bx, y, bw, 112, 22);
-        ctx.fill();
-        ctx.textAlign = 'center';
-        ctx.fillStyle = '#1a1d2e';
-        ctx.font = `700 36px ${F}`;
-        ctx.fillText(v, bx + bw / 2, y + 54);
-        ctx.fillStyle = '#6b7280';
-        ctx.font = `400 22px ${F}`;
-        ctx.fillText(label, bx + bw / 2, y + 90);
-      });
+      drawStatCards(ctx, cells, y, { height: 112, valueY: 54, labelY: 90 });
     } else if (sec.kind === 'calendar') {
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#1a1d2e';
-      ctx.font = `600 30px ${F}`;
-      ctx.fillText('本月日历', IN_X, y + 30);
-      ctx.textAlign = 'right';
-      ctx.fillStyle = '#9aa1b2';
-      ctx.font = `400 22px ${F}`;
-      ctx.fillText(d.activeDays + ' 天有记录', IN_X + IN_W, y + 30);
+      drawSectionHeading(ctx, '本月日历', y);
+      drawText(ctx, d.activeDays + ' 天有记录', IN_X + IN_W, y + 30, {
+        font: `400 22px ${F}`, color: '#9aa1b2', align: 'right', maxWidth: IN_W / 2,
+      });
 
       const cellW = (IN_W - CELL_GAP * 6) / 7;
       const headY = y + SEC_HEAD + 4;
@@ -779,7 +698,9 @@ export function drawMonthPoster(canvas, d) {
       ctx.fillStyle = '#9aa1b2';
       ctx.font = `500 18px ${F}`;
       for (let i = 0; i < 7; i += 1) {
-        ctx.fillText(WEEK_CN[(weekStart + i) % 7], IN_X + i * (cellW + CELL_GAP) + cellW / 2, headY + 16);
+        drawText(ctx, WEEK_CN[(weekStart + i) % 7], IN_X + i * (cellW + CELL_GAP) + cellW / 2, headY + 16, {
+          font: `500 18px ${F}`, color: '#9aa1b2', align: 'center', maxWidth: cellW,
+        });
       }
       const colors = ['#eef0f7', '#dfe4ff', '#b9c4ff', '#8598fa', '#4f6df5'];
       const gridY = headY + 28;
@@ -789,70 +710,52 @@ export function drawMonthPoster(canvas, d) {
         const col = pos % 7;
         const bx = IN_X + col * (cellW + CELL_GAP);
         const by = gridY + row * (CELL_H + CELL_GAP);
-        ctx.fillStyle = colors[day.level] || colors[0];
-        roundRect(ctx, bx, by, cellW, CELL_H, 10);
-        ctx.fill();
+        fillRoundRect(ctx, bx, by, cellW, CELL_H, 10, colors[day.level] || colors[0]);
         if (day.goalMet) {
           ctx.strokeStyle = '#12b76a';
           ctx.lineWidth = 3;
-          roundRect(ctx, bx + 1.5, by + 1.5, cellW - 3, CELL_H - 3, 9);
-          ctx.stroke();
+          if (roundRect(ctx, bx + 1.5, by + 1.5, cellW - 3, CELL_H - 3, 9)) ctx.stroke();
         }
-        ctx.textAlign = 'center';
-        ctx.fillStyle = day.level >= 2 ? '#ffffff' : (day.minutes > 0 ? '#4f6df5' : '#c2c8d6');
-        ctx.font = `600 20px ${F}`;
-        ctx.fillText(String(day.day), bx + cellW / 2, by + CELL_H / 2 + 7);
+        drawText(ctx, day.day, bx + cellW / 2, by + CELL_H / 2 + 7, {
+          font: `600 20px ${F}`,
+          color: day.level >= 2 ? '#ffffff' : (day.minutes > 0 ? '#4f6df5' : '#c2c8d6'),
+          align: 'center', maxWidth: cellW - 4,
+        });
       });
     } else if (sec.kind === 'subs') {
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#1a1d2e';
-      ctx.font = `600 30px ${F}`;
-      ctx.fillText('科目排行', IN_X, y + 30);
+      drawSectionHeading(ctx, '科目排行', y);
       const maxSub = Math.max(1, ...subs.map((s) => s.min));
       subs.forEach((s, i) => {
         const ry = y + SEC_HEAD + i * 60;
-        ctx.textAlign = 'left';
-        ctx.fillStyle = '#1a1d2e';
         ctx.font = `500 26px ${F}`;
-        ctx.fillText((s.emoji || '📘') + ' ' + s.name, IN_X, ry + 28);
-        ctx.textAlign = 'right';
-        ctx.fillStyle = '#6b7280';
-        ctx.font = `500 24px ${F}`;
-        ctx.fillText(fmtMinShort(s.min), IN_X + IN_W, ry + 28);
+        const value = fmtMinShort(s.min);
+        const valueWidth = ctx.measureText(value).width;
+        drawText(ctx, (s.emoji || '📘') + ' ' + s.name, IN_X, ry + 28, {
+          font: `500 26px ${F}`, maxWidth: IN_W - valueWidth - 20,
+        });
+        drawText(ctx, value, IN_X + IN_W, ry + 28, {
+          font: `500 24px ${F}`, color: '#6b7280', align: 'right', maxWidth: IN_W / 2,
+        });
         drawBar(ctx, IN_X, ry + 40, IN_W, 12, s.min / maxSub, s.color || '#4f6df5');
       });
     } else if (sec.kind === 'tags') {
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#1a1d2e';
-      ctx.font = `600 30px ${F}`;
-      ctx.fillText('常用标签', IN_X, y + 30);
-      ctx.fillStyle = '#6b7280';
-      ctx.font = `400 25px ${F}`;
-      const txt = d.tags.slice(0, 6).map((t) => '#' + t.name).join('   ');
-      ctx.fillText(txt, IN_X, y + 66, IN_W);
+      drawSectionHeading(ctx, '常用标签', y);
+      drawTagPills(ctx, d.tags, y - 8);
     }
     y += sec.h;
   });
 
-  ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255,255,255,0.85)';
-  ctx.font = `500 24px ${F}`;
-  ctx.fillText('记录 · 坚持 · 成长 —— 来自「学习记录」', W / 2, H - 52);
-
-  ctx.restore();
+  finishPoster(ctx, H);
   return canvas;
 }
 
 /* 成就卡（v1.15）：把已点亮的徽章排成一张可保存的分享卡 */
 export function drawAchievementPoster(canvas, s) {
-  const F = '"PingFang SC","Microsoft YaHei",sans-serif';
-  const W = 750;
-  const scale = 2;
-  const CARD_X = 40;
-  const CARD_W = W - 80;
-  const IN_X = CARD_X + 40;
-  const IN_W = CARD_W - 80;
-  const CARD_Y = 210;
+  const F = POSTER_FONT;
+  const W = POSTER_WIDTH;
+  const IN_X = POSTER_INNER_X;
+  const IN_W = POSTER_INNER_WIDTH;
+  const CARD_Y = POSTER_CARD_Y;
   const CELL_H = 138;
   const GAP = 15;
 
@@ -867,61 +770,20 @@ export function drawAchievementPoster(canvas, s) {
   const CARD_H = 34 + contentH + 30;
   const H = CARD_Y + CARD_H + 120;
 
-  canvas.width = W * scale;
-  canvas.height = H * scale;
-  const ctx = canvas.getContext('2d');
+  const ctx = beginPoster(canvas, H, '我 的 成 就 墙', '每一步，都算数');
   if (!ctx) return canvas;
-  ctx.save();
-  ctx.scale(scale, scale);
-  ctx.textBaseline = 'alphabetic';
-
-  const bg = ctx.createLinearGradient(0, 0, 0, H);
-  bg.addColorStop(0, '#4f6df5');
-  bg.addColorStop(0.55, '#7d5cff');
-  bg.addColorStop(1, '#5b4bd8');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, W, H);
-
-  ctx.globalAlpha = 0.12;
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath(); ctx.arc(660, 96, 170, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.arc(60, H - 130, 150, 0, Math.PI * 2); ctx.fill();
-  ctx.globalAlpha = 1;
-
-  ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255,255,255,0.92)';
-  ctx.font = `500 26px ${F}`;
-  ctx.fillText('我 的 成 就 墙', W / 2, 78);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = `700 40px ${F}`;
-  ctx.fillText('每一步，都算数', W / 2, 140);
-
-  roundRect(ctx, CARD_X, CARD_Y, CARD_W, CARD_H, 32);
-  ctx.fillStyle = 'rgba(255,255,255,0.96)';
-  ctx.fill();
+  drawPosterCard(ctx, CARD_H);
 
   let y = CARD_Y + 34;
 
   sections.forEach((sec) => {
     if (sec.kind === 'hero') {
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#9aa1b2';
-      ctx.font = `500 26px ${F}`;
-      ctx.fillText('已 点 亮 徽 章', W / 2, y + 36);
-      const num = String(s.unlocked);
-      ctx.font = `800 82px ${F}`;
-      const nw = ctx.measureText(num).width;
-      const tail = ' / ' + s.total + ' 枚';
-      ctx.font = `500 32px ${F}`;
-      const tw = ctx.measureText(tail).width;
-      const left = W / 2 - (nw + tw) / 2;
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#1a1d2e';
-      ctx.font = `800 82px ${F}`;
-      ctx.fillText(num, left, y + 128);
-      ctx.fillStyle = '#6b7280';
-      ctx.font = `500 32px ${F}`;
-      ctx.fillText(tail, left + nw, y + 128);
+      drawText(ctx, '已 点 亮 徽 章', W / 2, y + 36, {
+        font: `500 26px ${F}`, color: '#9aa1b2', align: 'center', maxWidth: IN_W,
+      });
+      drawHeroMetric(ctx, s.unlocked, ' / ' + s.total + ' 枚', y + 128, {
+        valueFont: `800 82px ${F}`, unitFont: `500 32px ${F}`, gap: 0,
+      });
     } else if (sec.kind === 'grid') {
       const cellW = (IN_W - GAP * 2) / 3;
       got.forEach((item, i) => {
@@ -929,61 +791,93 @@ export function drawAchievementPoster(canvas, s) {
         const row = Math.floor(i / 3);
         const bx = IN_X + col * (cellW + GAP);
         const by = y + row * (CELL_H + GAP);
-        ctx.fillStyle = '#f4f6fb';
-        roundRect(ctx, bx, by, cellW, CELL_H, 22);
-        ctx.fill();
-        ctx.textAlign = 'center';
-        ctx.font = `42px ${F}`;
-        ctx.fillText(item.icon, bx + cellW / 2, by + 52);
-        ctx.fillStyle = '#1a1d2e';
-        ctx.font = `600 23px ${F}`;
-        ctx.fillText(item.title, bx + cellW / 2, by + 92);
-        ctx.fillStyle = '#9aa1b2';
-        ctx.font = `400 19px ${F}`;
-        const desc = item.desc.length > 10 ? item.desc.slice(0, 9) + '…' : item.desc;
-        ctx.fillText(desc, bx + cellW / 2, by + 120);
+        fillRoundRect(ctx, bx, by, cellW, CELL_H, 22, '#f4f6fb');
+        drawText(ctx, item.icon, bx + cellW / 2, by + 52, {
+          font: `42px ${F}`, align: 'center', maxWidth: cellW - 16,
+        });
+        drawText(ctx, item.title, bx + cellW / 2, by + 92, {
+          font: `600 23px ${F}`, align: 'center', maxWidth: cellW - 16,
+        });
+        drawText(ctx, item.desc, bx + cellW / 2, by + 120, {
+          font: `400 19px ${F}`, color: '#9aa1b2', align: 'center', maxWidth: cellW - 16,
+        });
       });
     } else if (sec.kind === 'none') {
       ctx.textAlign = 'center';
       ctx.fillStyle = '#9aa1b2';
       ctx.font = `56px ${F}`;
       ctx.fillText('🌱', W / 2, y + 82);
-      ctx.fillStyle = '#6b7280';
-      ctx.font = `500 28px ${F}`;
-      ctx.fillText('还没有点亮徽章，从第一条记录开始吧', W / 2, y + 140);
+      drawText(ctx, '还没有点亮徽章，从第一条记录开始吧', W / 2, y + 140, {
+        font: `500 28px ${F}`, color: '#6b7280', align: 'center', maxWidth: IN_W,
+      });
     }
     y += sec.h;
   });
 
-  ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255,255,255,0.85)';
-  ctx.font = `500 24px ${F}`;
-  ctx.fillText('记录 · 坚持 · 成长 —— 来自「学习记录」', W / 2, H - 52);
-
-  ctx.restore();
+  finishPoster(ctx, H);
   return canvas;
 }
 
 function drawBar(ctx, x, y, w, h, ratio, color) {
-  ctx.fillStyle = '#eef0f7';
-  roundRect(ctx, x, y, w, h, h / 2);
-  ctx.fill();
+  const width = finiteSize(w);
+  const height = finiteSize(h);
+  if (!width || !height) return;
+  fillRoundRect(ctx, x, y, width, height, height / 2, '#eef0f7');
   const r = Math.max(0, Math.min(1, ratio || 0));
   if (r > 0) {
-    ctx.fillStyle = color;
-    roundRect(ctx, x, y, Math.max(h, w * r), h, h / 2);
-    ctx.fill();
+    fillRoundRect(ctx, x, y, Math.max(height, width * r), height, height / 2, color || '#4f6df5');
   }
 }
 
 function roundRect(ctx, x, y, w, h, r) {
+  const width = finiteSize(w);
+  const height = finiteSize(h);
   ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
+  if (!width || !height) return false;
+  const radius = Math.max(0, Math.min(finiteSize(r), width / 2, height / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + width, y, x + width, y + height, radius);
+  ctx.arcTo(x + width, y + height, x, y + height, radius);
+  ctx.arcTo(x, y + height, x, y, radius);
+  ctx.arcTo(x, y, x + width, y, radius);
   ctx.closePath();
+  return true;
+}
+
+function fillRoundRect(ctx, x, y, w, h, r, color) {
+  if (!roundRect(ctx, x, y, w, h, r)) return false;
+  ctx.fillStyle = color;
+  ctx.fill();
+  return true;
+}
+
+export function canvasToBlob(canvas, type = 'image/png', quality) {
+  return new Promise((resolve, reject) => {
+    if (!canvas || typeof canvas.toBlob !== 'function') {
+      reject(new Error('当前环境不支持 Blob 图片导出'));
+      return;
+    }
+    try {
+      canvas.toBlob((blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error('图片导出失败'));
+      }, type, quality);
+    } catch (error) {
+      reject(error instanceof Error ? error : new Error('图片导出失败'));
+    }
+  });
+}
+
+export function canvasToDataURL(canvas, type = 'image/png', quality) {
+  if (!canvas || typeof canvas.toDataURL !== 'function') {
+    throw new Error('当前环境不支持图片导出');
+  }
+  const dataUrl = canvas.toDataURL(type, quality);
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:') || dataUrl === 'data:,') {
+    throw new Error('图片导出失败');
+  }
+  return dataUrl;
 }
 
 export function posterFilename(d) {

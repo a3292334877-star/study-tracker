@@ -4,8 +4,8 @@
    做三件事：
      1) 用【绝对路径】ROOT 起静态服务器（8123）——test2~test20 依赖外部服务器，
         传相对路径会被 server.mjs 的目录越界守卫判成 403；
-     2) 串行跑 test.mjs → test2 ~ test40，各自独立 OUT 子目录与调试端口，
-        避免 DBG 端口 / user-data-dir 撞车（不要并行跑，只能串行）；
+     2) 默认串行跑 test.mjs → test2 ~ test40；--parallel [N] / ST_PARALLEL=N
+        时先串行 t1~t5，再以 N 个 worker 并行 t6~t40（各自独立 HTTP/DBG 端口）；
      3) 汇总每个套件的 通过/总数，任一失败则退出码 1。 */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -15,9 +15,29 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT = path.resolve(HERE, '..');
-const ROOT = path.resolve(process.argv[2] || PROJECT);
-const OUT = path.resolve(process.argv[3] || path.join(ROOT, '_shots'));
-const EDGE_ARG = process.argv[4] || process.env.ST_EDGE || '';
+const args = process.argv.slice(2);
+let parallelArg;
+for (let i = 0; i < args.length; i += 1) {
+  if (args[i] === '--parallel') {
+    const value = args[i + 1];
+    parallelArg = value && !value.startsWith('--') ? args.splice(i + 1, 1)[0] : '';
+    args.splice(i, 1);
+    break;
+  }
+  if (args[i].startsWith('--parallel=')) {
+    parallelArg = args.splice(i, 1)[0].slice('--parallel='.length);
+    break;
+  }
+}
+const rawParallel = parallelArg ?? process.env.ST_PARALLEL;
+const parallel = rawParallel === undefined ? 1 : (rawParallel === '' ? Math.max(1, Math.min(4, (process.availableParallelism?.() || 2) - 1)) : Number(rawParallel));
+if (!Number.isInteger(parallel) || parallel < 1 || parallel > 35 || args.length > 3 || args.some((arg) => arg.startsWith('--'))) {
+  console.error('Usage: node _tools/run-all.mjs [ROOT] [OUT] [EDGE] [--parallel [N]] (or ST_PARALLEL=N; N=1-35)');
+  process.exit(2);
+}
+const ROOT = path.resolve(args[0] || PROJECT);
+const OUT = path.resolve(args[1] || path.join(ROOT, '_shots'));
+const EDGE_ARG = args[2] || process.env.ST_EDGE || '';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const get = (u) => new Promise((res, rej) => {
@@ -91,10 +111,36 @@ console.log('OUT  =', OUT);
 console.log('EDGE =', EDGE);
 
 /* ---------- 静态服务器（绝对路径 ROOT） ---------- */
-const server = spawn(process.execPath, [path.join(HERE, 'server.mjs'), ROOT, '8123'], { stdio: 'ignore' });
-const stop = () => { try { server.kill(); } catch (_) {} };
-process.on('SIGINT', () => { stop(); process.exit(130); });
+const children = new Set();
+let interrupted = false;
+function track(child) {
+  children.add(child);
+  child.once('exit', () => children.delete(child));
+  child.once('error', (error) => console.error('child error:', error.message));
+  return child;
+}
+function stopChild(child) {
+  if (!child.pid) return;
+  if (process.platform === 'win32') {
+    try { spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore' }); } catch (_) {}
+  } else {
+    try { process.kill(-child.pid, 'SIGTERM'); } catch (_) { try { child.kill('SIGTERM'); } catch (_) {} }
+  }
+}
+function stop() {
+  for (const child of children) stopChild(child);
+}
+function interrupt() {
+  if (interrupted) return;
+  interrupted = true;
+  console.error('\nInterrupted; stopping test processes...');
+  stop();
+  setTimeout(() => process.exit(130), 250).unref();
+}
+process.on('SIGINT', interrupt);
+process.on('SIGTERM', () => { interrupt(); process.exitCode = 143; });
 process.on('exit', stop);
+const server = track(spawn(process.execPath, [path.join(HERE, 'server.mjs'), ROOT, '8123'], { stdio: 'ignore', detached: process.platform !== 'win32' }));
 
 let up = false;
 for (let i = 0; i < 60; i += 1) {
@@ -115,11 +161,16 @@ function runSuite(s) {
   console.log('\n=== ' + s.file + ' -> ' + out + ' ===');
   return new Promise((resolve) => {
     const t0 = Date.now();
-    const child = spawn(process.execPath, [file, ROOT, out, EDGE], {
+    const child = track(spawn(process.execPath, [file, ROOT, out, EDGE], {
       stdio: 'inherit',
+      detached: process.platform !== 'win32',
       env: { ...process.env, ST_PORT: String(s.port), ST_DBG: String(s.dbg) },
+    }));
+    const timer = setTimeout(() => stopChild(child), 300000);
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolve({ ...s, out, code: 1, ms: Date.now() - t0 });
     });
-    const timer = setTimeout(() => { try { child.kill(); } catch (_) {} }, 300000);
     child.on('exit', (code) => {
       clearTimeout(timer);
       resolve({ ...s, out, code, ms: Date.now() - t0 });
@@ -128,7 +179,17 @@ function runSuite(s) {
 }
 
 const rows = [];
-for (const s of SUITES) rows.push(await runSuite(s));
+for (const s of SUITES.slice(0, 5)) rows.push(await runSuite(s));
+if (parallel > 1 && !interrupted) {
+  console.log(`\n=== Parallel t6-t40: ${parallel} workers ===`);
+  const pending = SUITES.slice(5);
+  async function worker() {
+    while (pending.length && !interrupted) rows.push(await runSuite(pending.shift()));
+  }
+  await Promise.all(Array.from({ length: Math.min(parallel, pending.length) }, worker));
+} else {
+  for (const s of SUITES.slice(5)) rows.push(await runSuite(s));
+}
 stop();
 
 /* ---------- 汇总 ---------- */
@@ -136,7 +197,7 @@ let total = 0;
 let passed = 0;
 let failedSuites = 0;
 console.log('\n===== 汇总 =====');
-for (const r of rows) {
+for (const r of rows.sort((a, b) => Number(a.dir.slice(1)) - Number(b.dir.slice(1)))) {
   let n = 0;
   let ok = 0;
   try {
@@ -158,4 +219,5 @@ for (const r of rows) {
   );
 }
 console.log('\n合计 ' + passed + '/' + total + ' 通过，套件 ' + (rows.length - failedSuites) + '/' + rows.length);
+if (interrupted) process.exit(130);
 process.exit(failedSuites || passed !== total ? 1 : 0);

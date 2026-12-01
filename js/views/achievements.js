@@ -12,6 +12,20 @@ function progressText(item) {
   return shown + ' / ' + item.target + ' ' + item.unit;
 }
 
+function openSheetHtml() {
+  return `
+    <h2 class="sheet-title">我的成就卡</h2>
+    <p class="sheet-desc">长按或保存下面的图片即可分享。</p>
+    <div style="display:flex;justify-content:center">
+      <canvas id="ach-canvas" style="width:100%;max-width:300px;height:auto;border-radius:16px;box-shadow:0 8px 28px rgba(0,0,0,.18)"></canvas>
+    </div>
+    <p class="ach-status" role="status" aria-live="polite" style="min-height:20px;text-align:center;margin:8px 0 0"></p>
+    <div class="sheet-actions">
+      <button class="btn" type="button" data-act="cancel">关闭</button>
+      <button class="btn primary" type="button" data-act="save-img">保存图片</button>
+    </div>`;
+}
+
 export function achievementText(s) {
   const lines = [];
   lines.push('🏅 我的成就墙');
@@ -40,7 +54,7 @@ export function renderAchievements(ctx) {
     <div class="section-label">${esc(g.name)}</div>
     <div class="ach-grid fade-in">
       ${g.items.map((x) => `
-        <div class="ach${x.unlocked ? ' on' : ''}" data-badge="${x.id}" title="${esc(x.desc)}">
+        <div class="ach${x.unlocked ? ' on' : ''}" data-badge="${x.id}" title="${esc(x.desc)}"${x.unlocked ? '' : ' aria-disabled="true"'}>
           <div class="ach-ic">${x.icon}</div>
           <div class="ach-title">${esc(x.title)}</div>
           <div class="ach-desc">${esc(x.desc)}</div>
@@ -71,34 +85,59 @@ export function renderAchievements(ctx) {
   `;
 
   function mount(root) {
-    const posterBtn = root.querySelector('[data-act="ach-poster"]');
-    if (posterBtn) posterBtn.addEventListener('click', openPoster);
-    const textBtn = root.querySelector('[data-act="ach-text"]');
-    if (textBtn) textBtn.addEventListener('click', copyText);
+    const onClick = (e) => {
+      const badgeEl = e.target.closest('[data-badge]');
+      if (badgeEl && root.contains(badgeEl) && !badgeEl.getAttribute('aria-disabled')) {
+        haptic();
+        toast(badgeEl.title || '已点亮徽章');
+        return;
+      }
+      if (e.target.closest('[data-act="ach-poster"]')) openPoster();
+      if (e.target.closest('[data-act="ach-text"]')) copyText();
+    };
+    const onKeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        const badgeEl = e.target.closest && e.target.closest('[data-badge]');
+        if (badgeEl && root.contains(badgeEl) && !badgeEl.getAttribute('aria-disabled')) {
+          e.preventDefault();
+          haptic();
+          toast(badgeEl.title || '已点亮徽章');
+        }
+      }
+    };
+    root.addEventListener('click', onClick);
+    root.addEventListener('keydown', onKeydown);
+    ctx.onLeave(() => {
+      root.removeEventListener('click', onClick);
+      root.removeEventListener('keydown', onKeydown);
+    });
   }
 
   function openPoster() {
     haptic();
-    openSheet(`
-      <h2 class="sheet-title">我的成就卡</h2>
-      <p class="sheet-desc">长按或保存下面的图片即可分享。</p>
-      <div style="display:flex;justify-content:center">
-        <canvas id="ach-canvas" style="width:100%;max-width:300px;height:auto;border-radius:16px;box-shadow:0 8px 28px rgba(0,0,0,.18)"></canvas>
-      </div>
-      <div class="sheet-actions">
-        <button class="btn" type="button" data-act="cancel">关闭</button>
-        <button class="btn primary" type="button" data-act="save-img">保存图片</button>
-      </div>`, (sheet) => {
+    openSheet(openSheetHtml(), (sheet) => {
       const canvas = sheet.querySelector('#ach-canvas');
-      drawAchievementPoster(canvas, s);
+      const statusEl = sheet.querySelector('.ach-status');
+      try {
+        drawAchievementPoster(canvas, s);
+      } catch (err) {
+        canvas.hidden = true;
+        statusEl.textContent = '成就卡生成失败，请重试或改用复制文字。';
+        console.error(err);
+      }
       sheet.querySelector('[data-act="cancel"]').addEventListener('click', closeSheet);
       sheet.querySelector('[data-act="save-img"]').addEventListener('click', () => {
         try {
+          if (canvas.hidden) {
+            statusEl.textContent = '成就卡还没有生成，无法保存。';
+            return;
+          }
           const dataUrl = canvas.toDataURL('image/png');
           const name = '成就卡-' + s.unlocked + '枚.png';
           if (window.AndroidApp && window.AndroidApp.saveImage) {
             const ok = window.AndroidApp.saveImage(name, dataUrl);
-            toast(ok ? '成就卡已保存到相册' : '保存失败，请重试');
+          if (statusEl) statusEl.textContent = ok ? '成就卡已保存到相册' : '保存失败，请重试';
+          toast(ok ? '成就卡已保存到相册' : '保存失败，请重试');
             if (ok) closeSheet();
             return;
           }
@@ -109,6 +148,7 @@ export function renderAchievements(ctx) {
           a.click();
           a.remove();
           toast('成就卡已保存');
+          if (statusEl) statusEl.textContent = '成就卡已保存';
           closeSheet();
         } catch (err) {
           console.error(err);

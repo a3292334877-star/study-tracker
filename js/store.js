@@ -71,32 +71,118 @@ export function getLoadNotice() { const n = loadNotice; loadNotice = null; retur
 
 /* v1.5 性能：聚合结果按「数据版本」缓存，写入时失效、读取时重算一次。
    记录页分页、统计页热力图（56 天）、连续天数等原本每次都全表扫描。 */
-let allSortedCache = null;
-let dayBucketCache = null;
+let aggregateCache = null;
 
 function invalidateAggregates() {
-  allSortedCache = null;
-  dayBucketCache = null;
+  aggregateCache = null;
 }
 
-/* 日期 → { minutes, count, sessions }：一次 O(n) 建好，桶内按 end 倒序 */
-function dayBuckets() {
-  if (dayBucketCache) return dayBucketCache;
-  const map = new Map();
+function sessionMinutes(value) {
+  const minutes = Number(value);
+  return Number.isFinite(minutes) ? minutes : 0;
+}
+
+function boundedMinutes(value, max = Infinity) {
+  const minutes = Number(value);
+  return Math.max(0, Math.min(max, Number.isFinite(minutes) ? Math.round(minutes) : 0));
+}
+
+function roundedMinutes(value) {
+  const minutes = Number(value);
+  return Number.isFinite(minutes) ? Math.round(minutes) : 0;
+}
+
+function timestamp(value, fallback) {
+  const ts = Number(value);
+  return Number.isFinite(ts) && ts > 0 ? ts : fallback;
+}
+
+function safeDateKey(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : dateKey(date);
+}
+
+function cloneJSON(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+/* 一次 O(n) 建好所有派生索引；任何 commit/load/reset 都统一失效。 */
+function aggregates() {
+  if (aggregateCache) return aggregateCache;
+  const days = new Map();
+  const sortedDays = new Map();
+  const sessionsById = new Map();
+  const subjectsById = new Map();
+  const tags = new Map();
   state.sessions.forEach((s) => {
-    const key = dateKey(new Date(s.end));
-    let bucket = map.get(key);
+    const minutes = sessionMinutes(s.minutes);
+    sessionsById.set(s.id, s);
+    (Array.isArray(s.tags) ? s.tags : []).forEach((tag) => {
+      const row = tags.get(tag) || { tag, count: 0, minutes: 0 };
+      row.count += 1;
+      row.minutes += minutes;
+      tags.set(tag, row);
+    });
+    const end = Number(s.end);
+    if (!Number.isFinite(end)) return;
+    const key = safeDateKey(end);
+    if (!key) return;
+    let bucket = days.get(key);
     if (!bucket) {
       bucket = { minutes: 0, count: 0, sessions: [] };
-      map.set(key, bucket);
+      days.set(key, bucket);
     }
-    bucket.minutes += s.minutes;
+    bucket.minutes += minutes;
     bucket.count += 1;
     bucket.sessions.push(s);
+    const day = sortedDays.get(key) || { start: Infinity, end: -Infinity };
+    if (end < day.start) day.start = end;
+    if (end > day.end) day.end = end;
+    sortedDays.set(key, day);
   });
-  map.forEach((b) => b.sessions.sort((x, y) => y.end - x.end));
-  dayBucketCache = map;
-  return map;
+  const sorted = [...state.sessions].sort((a, b) => b.end - a.end);
+  days.forEach((bucket) => bucket.sessions.sort((a, b) => b.end - a.end));
+  state.subjects.forEach((subject) => subjectsById.set(subject.id, subject));
+  aggregateCache = {
+    sorted,
+    days,
+    sortedDays: [...sortedDays.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)),
+    sessionsById,
+    subjectsById,
+    tags: [...tags.values()],
+  };
+  return aggregateCache;
+}
+
+function dayBuckets() { return aggregates().days; }
+
+function rangeBounds(fromKey, toKey) {
+  const from = isDateKey(fromKey) ? parseKey(fromKey).getTime() : null;
+  const to = isDateKey(toKey) ? parseKey(toKey).getTime() + 86399999 : null;
+  return from === null || to === null || from > to ? null : { from, to };
+}
+
+/* 日期间按桶累加，跨日时退到时间戳过滤，保留跨午夜记录的旧口径。 */
+function sessionsBetween(fromKey, toKey) {
+  const bounds = rangeBounds(fromKey, toKey);
+  if (!bounds) return [];
+  if (addDays(parseKey(fromKey), 1).getTime() === parseKey(toKey).getTime()) {
+    return aggregates().sorted.filter((s) => s.end >= bounds.from && s.end <= bounds.to);
+  }
+  const hits = [];
+  aggregates().sortedDays.forEach(([key, day]) => {
+    if (key < fromKey || key > toKey) return;
+    if (day.start >= bounds.from && day.end <= bounds.to) hits.push(...dayBuckets().get(key).sessions);
+    else hits.push(...dayBuckets().get(key).sessions.filter((s) => s.end >= bounds.from && s.end <= bounds.to));
+  });
+  return hits;
+}
+
+function normalizeSession(s) {
+  const minutes = roundedMinutes(s.minutes);
+  const end = timestamp(s.end, Date.now());
+  const start = timestamp(s.start, end - minutes * 60000);
+  return { ...s, minutes, end, start, tags: normTags(s.tags) };
 }
 
 const isPlainObject = (x) => Boolean(x) && typeof x === 'object' && !Array.isArray(x);
@@ -120,15 +206,7 @@ function normalize(raw) {
        让数据体检还能把它们报出来并让用户决定怎么修。 */
     sessions: (Array.isArray(raw.sessions) ? raw.sessions : [])
       .filter(isPlainObject)
-      .map((s) => {
-        const minutesNum = Number(s.minutes);
-        const minutes = Number.isFinite(minutesNum) ? Math.round(minutesNum) : 0;
-        const endNum = Number(s.end);
-        const end = Number.isFinite(endNum) && endNum > 0 ? endNum : Date.now();
-        const startNum = Number(s.start);
-        const start = Number.isFinite(startNum) && startNum > 0 ? startNum : end - minutes * 60000;
-        return { ...s, minutes, end, start, tags: normTags(s.tags) };
-      }),
+      .map(normalizeSession),
     templates: (Array.isArray(raw.templates) ? raw.templates : []).filter(isPlainObject),
     todos: (Array.isArray(raw.todos) ? raw.todos : [])
       .filter(isPlainObject)
@@ -148,15 +226,7 @@ function normalize(raw) {
       .map((t) => ({
         ...t,
         name: String(t.name || '未命名模板').trim().slice(0, 20) || '未命名模板',
-        tasks: (Array.isArray(t.tasks) ? t.tasks : [])
-          .filter(isPlainObject)
-          .map((x) => ({
-            dayOffset: Math.max(0, Math.min(6, Math.round(Number(x.dayOffset) || 0))),
-            text: String(x.text || '').trim().slice(0, 40),
-            subjectId: x.subjectId ? String(x.subjectId) : null,
-            minutes: Math.max(0, Math.min(1440, Math.round(Number(x.minutes) || 0))),
-          }))
-          .filter((x) => x.text),
+        tasks: normPlanTasks(t.tasks),
       }))
       .filter((t) => t.tasks.length)
       .slice(0, 10),
@@ -203,6 +273,7 @@ function pruneCorrupt() {
 }
 
 function keepCorrupt(raw) {
+  pruneCorrupt();   // 写新留档前先腾位置，避免旧留档占满配额
   try {
     const key = CORRUPT_KEY_PREFIX + Date.now();
     localStorage.setItem(key, raw);
@@ -285,6 +356,7 @@ export function load() {
 }
 
 export function save() {
+  invalidateAggregates();   // 兼容调用方保存前直接改 state 的旧用法
   try {
     localStorage.setItem(KEY, JSON.stringify(state));
     if (saveErrorNotified) {
@@ -335,7 +407,7 @@ export function addSubject({ name, emoji, color, goalMinWeek = 0, archived = fal
 }
 export function updateSubject(id, patch) {
   const s = state.subjects.find((x) => x.id === id);
-  if (!s) return;
+  if (!s) return null;
   const next = { ...patch };
   if (next.goalMinWeek !== undefined) {
     next.goalMinWeek = Math.max(0, Math.round(Number(next.goalMinWeek) || 0));
@@ -345,6 +417,7 @@ export function updateSubject(id, patch) {
   }
   Object.assign(s, next);
   commit();
+  return { ...s };
 }
 export function archiveSubject(id, archived = true) {
   updateSubject(id, { archived: Boolean(archived) });
@@ -356,7 +429,7 @@ export function removeSubject(id) {
   // v1.30：删科目前先留保护快照，记录放进回收站（30 天内可连同科目一起恢复）
   saveBackupSnapshot('pre-subject-delete');
   if (removedSessions.length) {
-    pushTrash(removedSessions, 'subject-delete', { subject: JSON.parse(JSON.stringify(subject)) });
+    pushTrash(removedSessions, 'subject-delete', { subject: cloneJSON(subject) });
   }
   state.subjects = state.subjects.filter((s) => s.id !== id);
   state.sessions = state.sessions.filter((s) => s.subjectId !== id);
@@ -393,7 +466,7 @@ export function mergeSubjects(sourceId, targetId) {
   return { moved, todos, templates, source: source.name, target: target.name };
 }
 export function getSubject(id) {
-  return state.subjects.find((s) => s.id === id) || null;
+  return aggregates().subjectsById.get(id) || null;
 }
 export function activeSubjects() {
   return state.subjects.filter((s) => !s.archived);
@@ -408,12 +481,12 @@ export function archivedSubjects() {
 export function addSession({
   subjectId, start, end, minutes, title = '', note = '', demo = false, tags = [],
 }) {
-  const m = Math.max(0, Math.round(Number(minutes) || 0));
-  const endTs = Number(end) || Date.now();
+  const m = boundedMinutes(minutes);
+  const endTs = timestamp(end, Date.now());
   const session = {
     id: uid(),
     subjectId: subjectId || null,
-    start: Number(start) || endTs - m * 60000,
+    start: timestamp(start, endTs - m * 60000),
     end: endTs,
     minutes: m,
     title: String(title || '').trim(),
@@ -432,9 +505,11 @@ export function updateSession(id, patch) {
   const next = { ...patch };
   if (next.title !== undefined) next.title = String(next.title || '').trim();
   if (next.tags !== undefined) next.tags = normTags(next.tags);
+  if (next.end !== undefined) next.end = timestamp(next.end, s.end);
+  if (next.start !== undefined) next.start = timestamp(next.start, s.start);
   if (next.minutes !== undefined) {
-    next.minutes = Math.max(0, Math.round(Number(next.minutes) || 0));
-    const end = Number(next.end) || s.end;
+    next.minutes = boundedMinutes(next.minutes);
+    const end = timestamp(next.end, s.end);
     next.end = end;
     next.start = end - next.minutes * 60000;
   }
@@ -443,7 +518,7 @@ export function updateSession(id, patch) {
   return s;
 }
 export function getSession(id) {
-  return state.sessions.find((s) => s.id === id) || null;
+  return aggregates().sessionsById.get(id) || null;
 }
 export function removeSession(id) {
   const idx = state.sessions.findIndex((s) => s.id === id);
@@ -472,15 +547,14 @@ export function restoreSession(session) {
   if (!session || !session.id) return null;
   dropTrashSessions([session.id]);   // 撤销删除时，把回收站里的同一份一并拿走，避免重复出现
   if (state.sessions.some((s) => s.id === session.id)) return session;
-  const restored = { ...session, tags: normTags(session.tags) };
+  const restored = normalizeSession(session);
   state.sessions.push(restored);
   commit();
   return restored;
 }
 
 export function allSessions() {
-  if (!allSortedCache) allSortedCache = [...state.sessions].sort((a, b) => b.end - a.end);
-  return allSortedCache.slice();
+  return aggregates().sorted.slice();
 }
 export function sessionsOfDay(key = dateKey()) {
   const bucket = dayBuckets().get(key);
@@ -494,10 +568,12 @@ export function querySessions({
 } = {}) {
   const kw = String(q || '').trim().toLowerCase();
   const tagKey = tag ? String(tag).trim() : '';
-  const from = fromKey ? parseKey(fromKey).getTime() : null;
-  const to = toKey ? parseKey(toKey).getTime() + 86399999 : null;
+  const bounds = fromKey || toKey ? rangeBounds(fromKey || '1000-01-01', toKey || '9999-12-31') : null;
+  if ((fromKey || toKey) && !bounds) return { items: [], total: 0, totalMin: 0, hasMore: false };
+  const from = bounds ? bounds.from : null;
+  const to = bounds ? bounds.to : null;
   /* 科目名查一次就够（原先每条命中都 find 一遍） */
-  const subjectName = new Map(state.subjects.map((s) => [s.id, s.name]));
+  const subjectName = aggregates().subjectsById;
   const hits = allSessions().filter((s) => {
     if (subjectId && s.subjectId !== subjectId) return false;
     if (tagKey && !(Array.isArray(s.tags) && s.tags.includes(tagKey))) return false;
@@ -505,7 +581,7 @@ export function querySessions({
     if (to !== null && s.end > to) return false;
     if (!kw) return true;
     const tagText = Array.isArray(s.tags) ? s.tags.join(' ') : '';
-    const hay = `${s.title || ''} ${s.note || ''} ${tagText} ${subjectName.get(s.subjectId) || ''}`.toLowerCase();
+    const hay = `${s.title || ''} ${s.note || ''} ${tagText} ${subjectName.get(s.subjectId)?.name || ''}`.toLowerCase();
     return hay.includes(kw);
   });
   const totalMin = hits.reduce((sum, s) => sum + s.minutes, 0);
@@ -525,26 +601,14 @@ export function searchSessions(q, { subjectId = null, limit = 0 } = {}) {
 }
 /* 全部标签及出现次数，按次数降序 */
 export function allTags() {
-  const map = new Map();
-  state.sessions.forEach((s) => {
-    (Array.isArray(s.tags) ? s.tags : []).forEach((t) => map.set(t, (map.get(t) || 0) + 1));
-  });
-  return [...map.entries()]
-    .map(([tag, count]) => ({ tag, count }))
+  return aggregates().tags
+    .map(({ tag, count }) => ({ tag, count }))
     .sort((a, b) => b.count - a.count || (a.tag < b.tag ? -1 : 1));
 }
 /* v1.10：标签使用统计（出现次数 + 累计分钟），次数降序 */
 export function tagStats() {
-  const map = new Map();
-  state.sessions.forEach((s) => {
-    (Array.isArray(s.tags) ? s.tags : []).forEach((t) => {
-      const row = map.get(t) || { tag: t, count: 0, minutes: 0 };
-      row.count += 1;
-      row.minutes += s.minutes || 0;
-      map.set(t, row);
-    });
-  });
-  return [...map.values()].sort((a, b) => b.count - a.count || b.minutes - a.minutes || (a.tag < b.tag ? -1 : 1));
+  return aggregates().tags.map((row) => ({ ...row }))
+    .sort((a, b) => b.count - a.count || b.minutes - a.minutes || (a.tag < b.tag ? -1 : 1));
 }
 
 /* v1.10：把标签 from 改为 to（to 已存在即合并）。记录与模板一起改，返回受影响记录数 */
@@ -626,11 +690,7 @@ export function minutesOfDay(key = dateKey()) {
   return bucket ? bucket.minutes : 0;
 }
 export function minutesBetween(fromKey, toKey) {
-  const from = parseKey(fromKey).getTime();
-  const to = parseKey(toKey).getTime() + 86399999;
-  return state.sessions
-    .filter((s) => s.end >= from && s.end <= to)
-    .reduce((sum, s) => sum + s.minutes, 0);
+  return sessionsBetween(fromKey, toKey).reduce((sum, s) => sum + sessionMinutes(s.minutes), 0);
 }
 export function lastNDays(n, endDate = new Date()) {
   const days = [];
@@ -667,12 +727,10 @@ export function dayMinutesMap() {
 }
 /* 区间合计 { minutes, count, days } */
 export function rangeSummary(fromKey, toKey) {
-  const from = parseKey(fromKey).getTime();
-  const to = parseKey(toKey).getTime() + 86399999;
-  const list = state.sessions.filter((s) => s.end >= from && s.end <= to);
-  const days = new Set(list.map((s) => dateKey(new Date(s.end))));
+  const list = sessionsBetween(fromKey, toKey);
+  const days = new Set(list.map((s) => safeDateKey(s.end)));
   return {
-    minutes: list.reduce((sum, s) => sum + s.minutes, 0),
+    minutes: list.reduce((sum, s) => sum + sessionMinutes(s.minutes), 0),
     count: list.length,
     days: days.size,
   };
@@ -690,13 +748,9 @@ export function insightsSummary(days = 30, now = new Date()) {
   const prevStartDate = addDays(prevEndDate, -(n - 1));
   const prevStartKey = dateKey(prevStartDate);
   const prevEndKey = dateKey(prevEndDate);
-  const from = parseKey(startKey).getTime();
-  const to = parseKey(endKey).getTime() + 86399999;
-  const prevFrom = parseKey(prevStartKey).getTime();
-  const prevTo = parseKey(prevEndKey).getTime() + 86399999;
-  const list = state.sessions.filter((s) => s.end >= from && s.end <= to);
-  const prevList = state.sessions.filter((s) => s.end >= prevFrom && s.end <= prevTo);
-  const sumOf = (arr) => arr.reduce((sum, s) => sum + (Number(s.minutes) || 0), 0);
+  const list = sessionsBetween(startKey, endKey);
+  const prevList = sessionsBetween(prevStartKey, prevEndKey);
+  const sumOf = (arr) => arr.reduce((sum, s) => sum + sessionMinutes(s.minutes), 0);
   const minutes = sumOf(list);
   const prevMinutes = sumOf(prevList);
   const count = list.length;
@@ -757,7 +811,7 @@ export function insightsSummary(days = 30, now = new Date()) {
     subjMap.set(key, row);
   });
   const subjects = [...subjMap.entries()].map(([id, v]) => {
-    const sub = state.subjects.find((x) => x.id === id);
+    const sub = getSubject(id);
     return {
       id,
       name: sub ? sub.name : '未分类',
@@ -911,14 +965,19 @@ export function subjectGoalOverview(now = new Date()) {
   const weekEnd = addDays(weekStart, 6);
   const startKey = dateKey(weekStart);
   const endKey = dateKey(weekEnd);
-  const from = parseKey(startKey).getTime();
-  const to = parseKey(endKey).getTime() + 86399999;
+  const bySubject = new Map();
+  sessionsBetween(startKey, endKey).forEach((s) => {
+    const row = bySubject.get(s.subjectId) || { min: 0, count: 0 };
+    row.min += sessionMinutes(s.minutes);
+    row.count += 1;
+    bySubject.set(s.subjectId, row);
+  });
 
   const rows = state.subjects
     .filter((s) => !s.archived)
     .map((s) => {
-      const list = state.sessions.filter((x) => x.subjectId === s.id && x.end >= from && x.end <= to);
-      const min = list.reduce((sum, x) => sum + (Number(x.minutes) || 0), 0);
+      const aggregate = bySubject.get(s.id) || { min: 0, count: 0 };
+      const min = aggregate.min;
       const goal = Math.max(0, Math.round(Number(s.goalMinWeek) || 0));
       const pct = goal > 0 ? Math.min(100, Math.round((min / goal) * 100)) : 0;
       return {
@@ -927,7 +986,7 @@ export function subjectGoalOverview(now = new Date()) {
         emoji: s.emoji || '📘',
         color: s.color || COLORS[0],
         min,
-        count: list.length,
+        count: aggregate.count,
         goal,
         pct,
         met: goal > 0 && min >= goal,
@@ -1029,11 +1088,19 @@ export function goalHistory(weeks = 12) {
   const target = goalTargets().weekly;
   const ws = state.settings.weekStart === 0 ? 0 : 1;
   const thisStart = startOfWeek(new Date(), ws);
+  const fromKey = dateKey(addDays(thisStart, -7 * (weeks - 1)));
+  const toKey = dateKey(addDays(thisStart, 6));
+  const weekTotals = new Map();
+  sessionsBetween(fromKey, toKey).forEach((s) => {
+    const start = startOfWeek(new Date(s.end), ws);
+    const key = dateKey(start);
+    weekTotals.set(key, (weekTotals.get(key) || 0) + sessionMinutes(s.minutes));
+  });
   const rows = [];
   for (let i = weeks - 1; i >= 0; i -= 1) {
     const start = addDays(thisStart, -7 * i);
     const end = addDays(start, 6);
-    const actual = rangeSummary(dateKey(start), dateKey(end)).minutes;
+    const actual = weekTotals.get(dateKey(start)) || 0;
     const pct = target > 0 ? Math.min(100, Math.round((actual / target) * 100)) : 0;
     rows.push({
       startKey: dateKey(start),
@@ -1438,7 +1505,7 @@ export function addTemplate({ subjectId = null, title = '', minutes = 0, tags = 
     id: uid(),
     subjectId: subjectId || null,
     title: String(title || '').trim().slice(0, 40),
-    minutes: Math.max(0, Math.round(Number(minutes) || 0)),
+    minutes: boundedMinutes(minutes),
     tags: normTags(tags),
     createdAt: Date.now(),
     usedAt: 0,
@@ -1467,7 +1534,7 @@ export function updateTemplate(id, { subjectId = null, title = '', minutes = 0, 
   if (!nextTitle) return null;
   t.subjectId = subjectId || null;
   t.title = nextTitle;
-  t.minutes = Math.max(0, Math.round(Number(minutes) || 0));
+  t.minutes = boundedMinutes(minutes);
   t.tags = normTags(tags);
   commit();
   return t;
@@ -1483,7 +1550,12 @@ export function clearTemplates() {
 /* ---------- 今日任务 / 学习计划（v1.17） / 重复任务（v1.18） ---------- */
 const REPEAT_TYPES = ['none', 'daily', 'weekdays', 'weekly'];
 function isDateKey(v) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) && !Number.isNaN(parseKey(v).getTime());
+  const text = String(v || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const [year, month, day] = text.split('-').map(Number);
+  const date = parseKey(text);
+  return !Number.isNaN(date.getTime())
+    && date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
 }
 function todoDate(t) {
   if (t && isDateKey(t.date)) return t.date;
@@ -1592,7 +1664,7 @@ export function addTodo(text, date, repeat = 'none', subjectId = null) {
 export function setTodoMinutes(id, minutes) {
   const t = state.todos.find((x) => x.id === id);
   if (!t) return null;
-  const m = Math.max(0, Math.min(1440, Math.round(Number(minutes) || 0)));
+  const m = boundedMinutes(minutes, 1440);
   t.minutes = m;
   commit();
   return m;
@@ -1688,7 +1760,7 @@ function normPlanTasks(tasks) {
       dayOffset: Math.max(0, Math.min(6, Math.round(Number(x.dayOffset) || 0))),
       text: String(x.text || '').trim().slice(0, 40),
       subjectId: x.subjectId ? String(x.subjectId) : null,
-      minutes: Math.max(0, Math.min(1440, Math.round(Number(x.minutes) || 0))),
+      minutes: boundedMinutes(x.minutes, 1440),
     }))
     .filter((x) => x.text);
 }
@@ -1747,7 +1819,7 @@ export function applyPlanTemplate(id, anchorKey) {
       date: day.key,
       repeat: 'none',
       subjectId: x.subjectId || null,
-      minutes: Math.max(0, Math.min(1440, Math.round(Number(x.minutes) || 0))),
+      minutes: boundedMinutes(x.minutes, 1440),
       fromPlanTemplate: tpl.id,
     });
     existing.add(sig);
@@ -1843,7 +1915,7 @@ export function updateTodo(id, { text, subjectId, minutes } = {}) {
     t.text = next;
   }
   if (subjectId !== undefined) t.subjectId = subjectId || null;
-  if (minutes !== undefined) t.minutes = Math.max(0, Math.min(1440, Math.round(Number(minutes) || 0)));
+  if (minutes !== undefined) t.minutes = boundedMinutes(minutes, 1440);
   commit();
   return { ...t };
 }
@@ -1871,7 +1943,7 @@ export function rescheduleTodoOccurrence(id, fromKey, toKey) {
     date: toKey,
     repeat: 'none',
     subjectId: t.subjectId || null,
-    minutes: Math.max(0, Math.min(1440, Math.round(Number(t.minutes) || 0))),
+    minutes: boundedMinutes(t.minutes, 1440),
     movedFrom: t.id,
   };
   state.todos.push(moved);
@@ -1925,7 +1997,7 @@ export function rescheduleTodoOccurrences(items, toKey) {
         date: toKey,
         repeat: 'none',
         subjectId: t.subjectId || null,
-        minutes: Math.max(0, Math.min(1440, Math.round(Number(t.minutes) || 0))),
+        minutes: boundedMinutes(t.minutes, 1440),
         movedFrom: t.id,
       });
       n += 1;
@@ -2286,9 +2358,9 @@ export function importSessions(records, { autoCreateSubjects = true, dedupe = tr
         createdSubjects += 1;
       }
     }
-    const minutes = Math.max(0, Math.round(Number(r.minutes) || 0));
-    const end = Number(r.end) || Date.now();
-    const start = Number(r.start) || end - minutes * 60000;
+    const minutes = boundedMinutes(r.minutes);
+    const end = timestamp(r.end, Date.now());
+    const start = timestamp(r.start, end - minutes * 60000);
     const key = keyOf(subj ? subj.id : null, r.title, start, minutes);
     if (dedupe && seen.has(key)) { duplicates += 1; return; }
     state.sessions.push({
@@ -2487,7 +2559,7 @@ export function saveBackupSnapshot(reason = 'manual', name = '') {
       backupDate: dateKey(),
       sessions: state.sessions.length,
       subjects: state.subjects.length,
-      state: JSON.parse(JSON.stringify(state)),
+      state: cloneJSON(state),
     };
     writeBackups([payload, ...listBackups()]);
     if (window.AndroidApp && window.AndroidApp.saveBackupQuietly) {
@@ -2568,7 +2640,7 @@ export function trashCount() { return trashStats().count; }
 export function pushTrash(sessions, reason = 'delete', extra = {}) {
   const arr = (Array.isArray(sessions) ? sessions : [])
     .filter((s) => s && s.id)
-    .map((s) => JSON.parse(JSON.stringify(s)));
+    .map((s) => cloneJSON(s));
   if (!arr.length) return null;
   const item = {
     ...(extra && typeof extra === 'object' ? extra : {}),
@@ -2605,7 +2677,7 @@ export function restoreTrash(id) {
   let restoredSubject = null;
   // v1.30：删除科目时回收站里存了科目本身，恢复记录前先把科目放回去
   if (batch.subject && batch.subject.id && !state.subjects.some((x) => x.id === batch.subject.id)) {
-    const sub = { goalMinWeek: 0, archived: false, ...JSON.parse(JSON.stringify(batch.subject)) };
+    const sub = { goalMinWeek: 0, archived: false, ...cloneJSON(batch.subject) };
     state.subjects.push(sub);
     restoredSubject = sub;
   }

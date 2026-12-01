@@ -182,9 +182,6 @@
 }
 .cal-legend-goal i.is-goal-miss { background: color-mix(in srgb, var(--text-3) 18%, var(--surface-2)); }
 .cal-legend-goal i.is-goal-met { background: var(--primary); }
-[data-theme="dark"] .cal-cell { color: var(--text-2); }
-[data-theme="dark"] .cal-cell.lv3,
-[data-theme="dark"] .cal-cell.lv4 { color: #fff; }
 @media (max-width: 350px) {
   .cal-months { gap: 8px; }
   .cal-cell { font-size: 9px; }

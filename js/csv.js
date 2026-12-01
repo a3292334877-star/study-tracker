@@ -6,11 +6,13 @@
  * 日期/开始/结束用本地时间（记录里存的是 session.start / session.end 毫秒时间戳）。
  */
 export function sessionsToCSV(sessions) {
+  const p2 = (n) => String(n).padStart(2, '0');
   const escCell = (v) => {
     const s = String(v ?? '');
-    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    return s.includes('"') || s.includes(',') || s.includes('\n') || s.includes('\r')
+      ? '"' + s.replace(/"/g, '""') + '"'
+      : s;
   };
-  const p2 = (n) => String(n).padStart(2, '0');
   const head = ['科目', '标题', '标签', '分钟', '日期', '开始时间', '结束时间', '备注'];
   const lines = [head.join(',')];
   for (const s of sessions) {
@@ -66,27 +68,39 @@ export function parseCSV(text) {
   let row = [];
   let cell = '';
   let quoted = false;
+  let atRowStart = true;
+  let sawQuote = false;
   for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
     const ch = s[i];
     if (quoted) {
-      if (ch === '"') {
-        if (s[i + 1] === '"') { cell += '"'; i += 1; } else { quoted = false; }
+      if (code === 34) {
+        if (s.charCodeAt(i + 1) === 34) { cell += '"'; i += 1; }
+        else quoted = false;
       } else {
         cell += ch;
       }
-    } else if (ch === '"') {
+    } else if (code === 34) {
+      if (!atRowStart && cell !== '') return [];
       quoted = true;
-    } else if (ch === ',') {
+      sawQuote = true;
+    } else if (code === 44) {
       row.push(cell); cell = '';
-    } else if (ch === '\r' || ch === '\n') {
-      if (ch === '\r' && s[i + 1] === '\n') i += 1;
+      atRowStart = true;
+    } else if (code === 13 || code === 10) {
+      if (code === 13 && s.charCodeAt(i + 1) === 10) i += 1;
+      if (quoted) return [];
       row.push(cell); cell = '';
       rows.push(row); row = [];
+      atRowStart = true;
     } else {
       cell += ch;
+      atRowStart = false;
     }
   }
+  if (quoted) return [];
   if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+  if (sawQuote && !rows.length) return [];
   return rows.filter((r) => r.length && !(r.length === 1 && String(r[0]).trim() === ''));
 }
 

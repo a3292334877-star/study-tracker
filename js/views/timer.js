@@ -4,7 +4,7 @@ import {
   start, pause, reset, finish, configure, setSubject, requestNotifyPermission,
   getCycle, restartCycle,
 } from '../timer.js';
-import { getState, getSubject, activeSubjects, setSetting } from '../store.js';
+import { getSubject, activeSubjects, setSetting } from '../store.js';
 import { esc, fmtClock, fmtMinShort, openSheet, closeSheet, toast, haptic, confirmSheet } from '../util.js';
 import { openRecordSheet } from '../sheets.js';
 
@@ -78,13 +78,31 @@ export function renderTimer(ctx) {
 
   let unsub = null;
   let lastSig = '';
+  let timerEls = null;
+
+  function collectEls(root) {
+    timerEls = {
+      root,
+      time: root.querySelector('#ring-time'),
+      state: root.querySelector('#ring-state'),
+      prog: root.querySelector('#ring-prog'),
+      mainBtn: root.querySelector('#btn-main'),
+      subName: root.querySelector('#subject-name'),
+      subDot: root.querySelector('#subject-dot'),
+      hint: root.querySelector('#timer-hint'),
+      seg: root.querySelector('#style-seg'),
+      cycleBtn: root.querySelector('#cycle-toggle'),
+      cycleSub: root.querySelector('#cycle-sub'),
+      presetWrap: root.querySelector('#preset-chips'),
+      modeBtns: Array.from(root.querySelectorAll('[data-mode]')),
+      presetBtns: Array.from(root.querySelectorAll('[data-preset]')),
+    };
+  }
 
   function paint() {
     const t = getTimer();
-    const root = document.getElementById('view');
-    if (!root) return;
-    const timeEl = root.querySelector('#ring-time');
-    if (!timeEl) return;
+    if (!timerEls || !timerEls.time || !timerEls.root.isConnected) return;
+    const root = timerEls.root;
 
     /* 心跳每 500ms 触发一次，但「看见的东西」往往没变（正计时时秒数一秒
        才跳一次，环形进度几乎不动）——签名没变就跳过整块 DOM 重排（v1.5） */
@@ -98,17 +116,11 @@ export function renderTimer(ctx) {
     ].join('|');
     if (sig === lastSig) return;
     lastSig = sig;
-    const stateEl = root.querySelector('#ring-state');
-    const progEl = root.querySelector('#ring-prog');
-    const mainBtn = root.querySelector('#btn-main');
-    const subName = root.querySelector('#subject-name');
-    const subDot = root.querySelector('#subject-dot');
-    const hintEl = root.querySelector('#timer-hint');
-    const segEl = root.querySelector('#style-seg');
-    const cycEl = root.querySelector('#cycle-toggle');
-    const cycSub = root.querySelector('#cycle-sub');
+    const { state: stateEl, prog: progEl, mainBtn, subName, subDot, hint: hintEl,
+      seg: segEl, cycleBtn: cycEl, cycleSub: cycSub, presetWrap,
+      modeBtns, presetBtns } = timerEls;
 
-    timeEl.textContent = fmtClock(displayMs());
+    timerEls.time.textContent = fmtClock(displayMs());
     const roundTag = cyc.enabled ? ` · 第 ${cyc.round}/${cyc.roundsPerLong} 轮` : '';
     stateEl.textContent =
       t.status === 'running' ? (t.mode === 'focus' ? '专注中' : '休息中') + roundTag
@@ -123,8 +135,8 @@ export function renderTimer(ctx) {
     progEl.setAttribute('stroke-dashoffset', (C * (1 - progress())).toFixed(1));
     mainBtn.textContent = t.status === 'running' ? '暂停' : t.status === 'paused' ? '继续' : '开始';
 
-    root.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('on', b.dataset.mode === t.mode));
-    root.querySelectorAll('[data-preset]').forEach((b) => {
+    modeBtns.forEach((b) => b.classList.toggle('on', b.dataset.mode === t.mode));
+    presetBtns.forEach((b) => {
       b.classList.toggle('on', Number(b.dataset.preset) * 60000 === t.targetMs && t.mode === 'focus' && t.style === 'down');
     });
     root.querySelectorAll('[data-style]').forEach((b) => b.classList.toggle('on', b.dataset.style === t.style));
@@ -136,7 +148,6 @@ export function renderTimer(ctx) {
       b.style.opacity = disabled ? '.45' : '';
     });
 
-    const presetWrap = root.querySelector('#preset-chips');
     presetWrap.style.display = t.mode === 'focus' && t.style === 'down' && !cyc.enabled ? '' : 'none';
 
     hintEl.textContent = cyc.enabled
@@ -181,6 +192,7 @@ export function renderTimer(ctx) {
   }
 
   function mount(root) {
+    collectEls(root);
     paint();
     unsub = subscribeTimer((t, meta) => {
       paint();
@@ -351,6 +363,9 @@ export function renderTimer(ctx) {
     sub: '专注时顺手记下学了什么',
     html,
     mount,
-    cleanup: () => { if (unsub) { unsub(); unsub = null; } },
+    cleanup: () => {
+      if (unsub) { unsub(); unsub = null; }
+      timerEls = null;
+    },
   };
 }

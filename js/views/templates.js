@@ -6,6 +6,8 @@ import {
 import { esc, haptic, toast, openSheet, closeSheet, confirmSheet, relativeDay, fmtMinShort } from '../util.js';
 import { openRecordSheet } from '../sheets.js';
 
+const TEMPLATE_LIMIT = 20;
+
 function subjectOf(tpl) {
   const s = tpl && tpl.subjectId ? getSubject(tpl.subjectId) : null;
   if (!s) return { emoji: '📘', name: '未分类', color: 'var(--text-3)' };
@@ -46,6 +48,7 @@ function cardHtml(t) {
 
 export function renderTemplates(ctx) {
   const list = getTemplates();
+  const byId = new Map(list.map(function (t) { return [t.id, t]; }));
   const used = list.filter(function (t) { return t.usedAt; }).length;
   const empty = !list.length;
 
@@ -55,7 +58,7 @@ export function renderTemplates(ctx) {
     + '<div class="hero-sub">' + (empty
       ? '把常记的内容存成模板，下次少打几个字'
       : '记一笔时点一下模板，科目、内容和时长就都带出来了') + '</div>'
-    + '<div class="hero-foot"><span>' + (empty ? '最多保留 20 条' : '已用过 ' + used + ' 条 · 最多 20 条') + '</span>'
+    + '<div class="hero-foot"><span>' + (empty ? '最多保留 ' + TEMPLATE_LIMIT + ' 条' : '已用过 ' + used + ' 条 · 最多 ' + TEMPLATE_LIMIT + ' 条') + '</span>'
     + '<button type="button" data-new>+ 新建模板 →</button></div>'
     + '</section>';
 
@@ -65,20 +68,29 @@ export function renderTemplates(ctx) {
       + '<p>还没有常用模板<br/>记一笔时点「存为模板」，或者直接新建一个</p>'
       + '<button class="btn primary" type="button" data-new>+ 新建模板</button>'
       + '</div></section>'
-    : '<div class="card-title" style="padding:4px 6px"><h3>全部模板</h3><span class="more">' + list.length + ' / 20</span></div>'
+    : '<div class="card-title" style="padding:4px 6px"><h3>全部模板</h3><span class="more">' + list.length + ' / ' + TEMPLATE_LIMIT + '</span></div>'
       + '<div class="tpl-list">' + list.map(cardHtml).join('') + '</div>'
       + '<button class="tpl-clear" type="button" data-clear>清空全部模板</button>';
 
   const html = hero + body;
 
   function mount(root) {
-    root.querySelectorAll('[data-new]').forEach(function (el) {
-      el.addEventListener('click', function () { haptic(); openTemplateEditor(null, function () { ctx.refresh(); }); });
-    });
+    function findTemplate(id) {
+      return byId.get(id) || null;
+    }
 
-    root.querySelectorAll('[data-use]').forEach(function (el) {
-      el.addEventListener('click', function () {
-        const tpl = getTemplates().find(function (t) { return t.id === el.dataset.use; });
+    const onClick = async function (e) {
+      const target = e.target instanceof Element ? e.target : null;
+      if (!target) return;
+      const newBtn = target.closest('[data-new]');
+      if (newBtn) {
+        haptic();
+        openTemplateEditor(null, function () { ctx.refresh(); });
+        return;
+      }
+      const useBtn = target.closest('[data-use]');
+      if (useBtn) {
+        const tpl = findTemplate(useBtn.dataset.use);
         if (!tpl) return;
         haptic();
         touchTemplate(tpl.id);
@@ -87,19 +99,17 @@ export function renderTemplates(ctx) {
           onChange: function () { ctx.refresh(); },
           onSaved: function () { ctx.refresh(); },
         });
-      });
-    });
-
-    root.querySelectorAll('[data-edit]').forEach(function (el) {
-      el.addEventListener('click', function () {
+        return;
+      }
+      const editBtn = target.closest('[data-edit]');
+      if (editBtn) {
         haptic();
-        openTemplateEditor(el.dataset.edit, function () { ctx.refresh(); });
-      });
-    });
-
-    root.querySelectorAll('[data-del]').forEach(function (el) {
-      el.addEventListener('click', async function () {
-        const tpl = getTemplates().find(function (t) { return t.id === el.dataset.del; });
+        openTemplateEditor(editBtn.dataset.edit, function () { ctx.refresh(); });
+        return;
+      }
+      const delBtn = target.closest('[data-del]');
+      if (delBtn) {
+        const tpl = findTemplate(delBtn.dataset.del);
         if (!tpl) return;
         const ok = await confirmSheet({
           title: '删除这条模板？',
@@ -112,23 +122,25 @@ export function renderTemplates(ctx) {
         haptic();
         toast('模板已删除');
         ctx.refresh();
-      });
-    });
-
-    const clear = root.querySelector('[data-clear]');
-    if (clear) clear.addEventListener('click', async function () {
-      const ok = await confirmSheet({
-        title: '清空全部模板？',
-        desc: '共 ' + getTemplates().length + ' 条模板会被删除，已记下的学习记录不受影响。',
-        okText: '清空',
-        danger: true,
-      });
-      if (!ok) return;
-      const n = clearTemplates();
-      haptic();
-      toast('已清空 ' + n + ' 条模板');
-      ctx.refresh();
-    });
+        return;
+      }
+      const clear = target.closest('[data-clear]');
+      if (clear) {
+        const ok = await confirmSheet({
+          title: '清空全部模板？',
+          desc: '共 ' + list.length + ' 条模板会被删除，已记下的学习记录不受影响。',
+          okText: '清空',
+          danger: true,
+        });
+        if (!ok) return;
+        const n = clearTemplates();
+        haptic();
+        toast('已清空 ' + n + ' 条模板');
+        ctx.refresh();
+      }
+    };
+    root.addEventListener('click', onClick);
+    ctx.onLeave(() => root.removeEventListener('click', onClick));
   }
 
   return { title: '常用模板', sub: '把常记的内容存下来，记一笔时一键填好', html, mount };

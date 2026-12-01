@@ -42,8 +42,8 @@ export function renderWeekly(ctx) {
     : deltaPct === 0 ? '与上周持平' : (deltaPct > 0 ? '较上周 +' + deltaPct + '%' : '较上周 ' + deltaPct + '%');
   const deltaClass = deltaPct === null || deltaPct === 0 ? '' : (deltaPct > 0 ? ' is-up' : ' is-down');
   const total = fmtMin(d.totalMin);
-  const maxDay = Math.max(30, ...d.daily.map((x) => x.minutes));
-  const maxSubject = Math.max(1, ...d.subjects.map((s) => s.min));
+  const maxDay = d.daily.reduce((max, x) => Math.max(max, x.minutes), 30);
+  const maxSubject = d.subjects.reduce((max, s) => Math.max(max, s.min), 1);
   const goalRows = d.subjects
     .filter((s) => s.goalMinWeek > 0)
     .map((s) => ({ ...s, pct: Math.min(100, Math.round((s.min / s.goalMinWeek) * 100)) }));
@@ -166,9 +166,13 @@ export function renderWeekly(ctx) {
     });
     const currentBtn = root.querySelector('[data-week-current]');
     if (currentBtn) currentBtn.addEventListener('click', () => ctx.go('#/weekly'));
-    root.querySelectorAll('[data-day]').forEach((b) => {
-      b.addEventListener('click', () => openDaySheet(b.dataset.day, () => ctx.refresh()));
-    });
+    const daysList = root.querySelector('#week-days');
+    if (daysList) {
+      daysList.addEventListener('click', (event) => {
+        const dayBtn = event.target.closest('[data-day]');
+        if (dayBtn && !dayBtn.disabled) openDaySheet(dayBtn.dataset.day, () => ctx.refresh());
+      });
+    }
     const addBtn = root.querySelector('[data-act="week-add"]');
     if (addBtn) addBtn.addEventListener('click', () => openRecordSheet({ onChange: () => ctx.refresh() }));
     const posterBtn = root.querySelector('[data-act="week-poster"]');

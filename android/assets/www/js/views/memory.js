@@ -1,9 +1,9 @@
 /* 笔记回顾（v1.21）：把写过心得的记录按间隔重复出现 */
 import {
-  reviewQueue, reviewNoteList, reviewStats, markReviewed, getSubject,
+  reviewNoteList, reviewStats, markReviewed, getSubject,
 } from '../store.js';
 import {
-  esc, haptic, toast, dateKey, parseKey, monthDayCN, weekdayCN,
+  esc, haptic, toast, monthDayCN, weekdayCN,
 } from '../util.js';
 import { openRecordSheet } from '../sheets.js';
 
@@ -25,17 +25,24 @@ function noteHtml(note) {
   return esc(note).replace(/\n/g, '<br/>');
 }
 
-function subjectMeta(session) {
-  const subject = session.subjectId ? getSubject(session.subjectId) : null;
-  return {
-    name: subject ? esc(subject.name) : '未分类',
-    color: subject ? subject.color : 'var(--primary)',
+function createSubjectCache() {
+  const cache = new Map();
+  return (session) => {
+    const key = session.subjectId || '';
+    if (cache.has(key)) return cache.get(key);
+    const subject = key ? getSubject(key) : null;
+    const meta = {
+      name: subject ? esc(subject.name) : '未分类',
+      color: subject ? subject.color : 'var(--primary)',
+    };
+    cache.set(key, meta);
+    return meta;
   };
 }
 
-function reviewCard(item, now) {
+function reviewCard(item, now, metaFor) {
   const { session, info } = item;
-  const meta = subjectMeta(session);
+  const meta = metaFor(session);
   return `<article class="card memory-card fade-in" data-review-id="${session.id}">
     <div class="memory-meta">
       <span class="memory-dot" style="background:${meta.color}"></span>
@@ -56,10 +63,11 @@ function reviewCard(item, now) {
 
 export function renderMemory(ctx) {
   const now = Date.now();
-  const queue = reviewQueue(now);
-  const stats = reviewStats(now);
   const all = reviewNoteList(now);
+  const queue = all.filter((x) => x.info.due);
+  const stats = reviewStats(now);
   const first = queue[0] || null;
+  const metaFor = createSubjectCache();
   const next = first ? null : all.find((x) => !x.info.due);
 
   const html = `
@@ -75,7 +83,7 @@ export function renderMemory(ctx) {
       </div>
     </section>
 
-    ${first ? reviewCard(first, now) : ''}
+    ${first ? reviewCard(first, now, metaFor) : ''}
     ${first && queue.length > 1 ? `<p class="memory-queue-note">还有 ${queue.length - 1} 条排队中，完成这一条后自动出现下一条</p>` : ''}
     ${!first ? `<section class="card memory-empty fade-in">
       <div class="empty" style="padding:30px 18px">
@@ -99,7 +107,7 @@ export function renderMemory(ctx) {
       </div>
       ${all.length ? `<div class="memory-list">
         ${all.map(({ session, info }) => {
-          const meta = subjectMeta(session);
+          const meta = metaFor(session);
           return `<details class="memory-item">
             <summary>
               <span class="memory-dot" style="background:${meta.color}"></span>
@@ -114,23 +122,25 @@ export function renderMemory(ctx) {
   `;
 
   function mount(root) {
-    root.querySelectorAll('[data-add-record]').forEach((el) => {
-      el.addEventListener('click', () => {
+    const onClick = (e) => {
+      const markEl = e.target.closest('[data-mark]');
+      if (markEl) {
         haptic();
-        openRecordSheet({ onChange: () => ctx.refresh() });
-      });
-    });
-    root.querySelectorAll('[data-mark]').forEach((el) => {
-      el.addEventListener('click', () => {
-        haptic();
-        const id = el.dataset.mark;
-        const nextInfo = markReviewed(id);
+        const nextInfo = markReviewed(markEl.dataset.mark);
         if (nextInfo) {
           toast(nextInfo.count >= 2 ? '已回顾 · 下次间隔又长了一点' : '已回顾 · 3 天后再见');
         }
         ctx.refresh();
-      });
-    });
+        return;
+      }
+      const addEl = e.target.closest('[data-add-record]');
+      if (addEl) {
+        haptic();
+        openRecordSheet({ onChange: () => ctx.refresh() });
+      }
+    };
+    root.addEventListener('click', onClick);
+    ctx.onLeave(() => root.removeEventListener('click', onClick));
   }
 
   return { title: '笔记回顾', sub: '间隔复习，把学过的记住', html, mount };

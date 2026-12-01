@@ -3,21 +3,34 @@
 let deferred = null;
 let installed = false;
 
-window.addEventListener('beforeinstallprompt', (e) => {
+function onBeforeInstallPrompt(e) {
   e.preventDefault();
   deferred = e;
   window.dispatchEvent(new CustomEvent('installable'));
-});
+}
 
-window.addEventListener('appinstalled', () => {
+function onAppInstalled() {
   installed = true;
   deferred = null;
-});
+  window.removeEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+  window.removeEventListener('appinstalled', onAppInstalled);
+}
+
+window.addEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+window.addEventListener('appinstalled', onAppInstalled);
+
+/** 移除安装事件监听，供页面/测试环境卸载时调用 */
+export function disposeInstall() {
+  window.removeEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+  window.removeEventListener('appinstalled', onAppInstalled);
+  deferred = null;
+}
 
 /** 是否已作为独立 App 运行（主屏幕启动） */
 export function isStandalone() {
   try {
     if (window.matchMedia('(display-mode: standalone)').matches) return true;
+    if (window.matchMedia('(display-mode: minimal-ui)').matches) return true;
   } catch (_) { /* 忽略 */ }
   return window.navigator.standalone === true;
 }

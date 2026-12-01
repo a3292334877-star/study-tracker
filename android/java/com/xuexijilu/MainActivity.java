@@ -14,6 +14,7 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Log;
 import android.view.View;
@@ -32,6 +33,7 @@ import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
@@ -53,8 +55,6 @@ public class MainActivity extends Activity {
 
     private WebView web;
     private ValueCallback<Uri[]> fileCallback;
-    private String pendingSaveName;
-    private String pendingSaveContent;
 
     private static final String CH_TIMER = "timer";
     private static final int NOTIF_TIMER_ID = 1001;
@@ -96,6 +96,7 @@ public class MainActivity extends Activity {
 
         if (savedInstanceState != null) {
             web.restoreState(savedInstanceState);
+            if (web.getUrl() == null) web.loadUrl(BASE_URL);
         } else {
             web.loadUrl(BASE_URL);
         }
@@ -104,12 +105,28 @@ public class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        web.saveState(out);
+        if (web != null) web.saveState(out);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (web != null) web.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (web != null) web.onResume();
     }
 
     /* ================= 返回键 ================= */
     @Override
     public void onBackPressed() {
+        if (web == null || isDestroyed()) {
+            super.onBackPressed();
+            return;
+        }
         // 1) 弹层开着 → 让页面自己关（JS 判定后返回 'sheet' 或 'none'）
         web.evaluateJavascript(
             "(function(){try{return (window.__closeSheetForBack&&window.__closeSheetForBack())?'sheet':'none';}catch(e){return 'none';}})()",
@@ -125,15 +142,20 @@ public class MainActivity extends Activity {
     private class LocalClient extends WebViewClient {
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
+            if (req == null || req.getUrl() == null) return notFound();
             Uri url = req.getUrl();
-            if (!HOST.equals(url.getHost())) return null;
+            if (!"https".equals(url.getScheme()) || !HOST.equals(url.getHost())) return null;
             String path = url.getPath();
             if (path == null || path.isEmpty() || "/".equals(path)) path = "/index.html";
             path = path.substring(1);
+            String assetPath = "www/" + path;
+            InputStream stream = null;
             try {
-                InputStream is = getAssets().open("www/" + path);
-                return response(is, mimeOf(path), corsHeaders());
-            } catch (IOException e) {
+                if (!isInsideAssets(assetPath)) return notFound();
+                stream = getAssets().open(assetPath);
+                return response(stream, mimeOf(path), corsHeaders());
+            } catch (IOException | RuntimeException e) {
+                closeQuietly(stream);
                 return notFound();
             }
         }
@@ -153,7 +175,9 @@ public class MainActivity extends Activity {
 
         @Override
         public void onReceivedHttpError(WebView view, WebResourceRequest req, WebResourceResponse res) {
-            Log.e("xuexijilu", "httpError " + res.getStatusCode() + " " + req.getUrl());
+            if (req != null && res != null) {
+                Log.e("xuexijilu", "httpError " + res.getStatusCode() + " " + req.getUrl());
+            }
         }
 
         @Override
@@ -177,6 +201,20 @@ public class MainActivity extends Activity {
     private static WebResourceResponse notFound() {
         return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found",
                 null, new ByteArrayInputStream("not found".getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private boolean isInsideAssets(String assetPath) {
+        for (String segment : assetPath.split("/")) {
+            if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment)) return false;
+        }
+        return assetPath.startsWith("www/");
+    }
+
+    private static void closeQuietly(InputStream stream) {
+        if (stream == null) return;
+        try {
+            stream.close();
+        } catch (IOException ignored) {}
     }
 
     private static Map<String, String> corsHeaders() {
@@ -209,16 +247,16 @@ public class MainActivity extends Activity {
         @Override
         public boolean onShowFileChooser(WebView wv, ValueCallback<Uri[]> cb, FileChooserParams params) {
             if (fileCallback != null) fileCallback.onReceiveValue(null);
-            fileCallback = cb;
             Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             intent.setType("*/*");
             try {
                 startActivityForResult(Intent.createChooser(intent, "选择备份文件"), REQ_PICK_FILE);
             } catch (Exception e) {
-                fileCallback = null;
+                if (cb != null) cb.onReceiveValue(null);
                 return false;
             }
+            fileCallback = cb;
             return true;
         }
 
@@ -241,7 +279,9 @@ public class MainActivity extends Activity {
         if (req == REQ_PICK_FILE) {
             Uri[] out = null;
             if (res == RESULT_OK && data != null && data.getData() != null) out = new Uri[]{ data.getData() };
-            if (fileCallback != null) { fileCallback.onReceiveValue(out); fileCallback = null; }
+            ValueCallback<Uri[]> callback = fileCallback;
+            fileCallback = null;
+            if (callback != null) callback.onReceiveValue(out);
             return;
         }
         super.onActivityResult(req, res, data);
@@ -334,17 +374,22 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void setTheme(final boolean dark) {
             runOnUiThread(() -> {
-                Window w = getWindow();
-                int bg = Color.parseColor(dark ? "#0d0f15" : "#f4f6fb");
-                w.setStatusBarColor(bg);
-                w.setNavigationBarColor(bg);
-                View decor = w.getDecorView();
-                int flags = decor.getSystemUiVisibility();
-                int lightFlag = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-                int navFlag = Build.VERSION.SDK_INT >= 26 ? View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0;
-                if (dark) flags &= ~(lightFlag | navFlag);
-                else flags |= (lightFlag | navFlag);
-                decor.setSystemUiVisibility(flags);
+                try {
+                    Window w = getWindow();
+                    if (w == null) return;
+                    int bg = Color.parseColor(dark ? "#0d0f15" : "#f4f6fb");
+                    w.setStatusBarColor(bg);
+                    w.setNavigationBarColor(bg);
+                    View decor = w.getDecorView();
+                    int flags = decor.getSystemUiVisibility();
+                    int lightFlag = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    int navFlag = Build.VERSION.SDK_INT >= 26 ? View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0;
+                    if (dark) flags &= ~(lightFlag | navFlag);
+                    else flags |= (lightFlag | navFlag);
+                    decor.setSystemUiVisibility(flags);
+                } catch (RuntimeException e) {
+                    Log.w("xuexijilu", "setTheme failed", e);
+                }
             });
         }
 
@@ -375,26 +420,46 @@ public class MainActivity extends Activity {
         }
 
         private void saveFileAs(String name, String content, final String mime) {
-            pendingSaveName = name;
-            pendingSaveContent = content;
+            final String safeName = safeExportName(name, ".json");
+            final byte[] bytes = (content == null ? "" : content).getBytes(StandardCharsets.UTF_8);
             runOnUiThread(() -> {
+                Uri uri = null;
                 try {
                     ContentValues cv = new ContentValues();
-                    cv.put(MediaStore.Downloads.DISPLAY_NAME, pendingSaveName);
+                    cv.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
                     cv.put(MediaStore.Downloads.MIME_TYPE, mime);
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         cv.put(MediaStore.Downloads.RELATIVE_PATH, "Download/学习记录");
                     }
-                    Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
-                    if (uri == null) throw new IOException("insert failed");
-                    OutputStream os = getContentResolver().openOutputStream(uri);
-                    os.write(pendingSaveContent.getBytes(StandardCharsets.UTF_8));
-                    os.close();
-                    Toast.makeText(MainActivity.this, "已导出到下载目录：" + pendingSaveName, Toast.LENGTH_LONG).show();
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                        File dir = new File(
+                                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                                "学习记录");
+                        if (!dir.exists() && !dir.mkdirs()) {
+                            throw new IOException("cannot create download directory");
+                        }
+                        File file = new File(dir, safeName);
+                        try (OutputStream os = new FileOutputStream(file)) {
+                            os.write(bytes);
+                        }
+                        uri = Uri.fromFile(file);
+                    } else {
+                        uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                        if (uri == null) throw new IOException("insert failed");
+                        try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                            if (os == null) throw new IOException("open failed");
+                            os.write(bytes);
+                            os.flush();
+                        }
+                    }
+                    Toast.makeText(MainActivity.this, "已导出到下载目录：" + safeName, Toast.LENGTH_LONG).show();
                 } catch (Exception e) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri != null) {
+                        try { getContentResolver().delete(uri, null, null); } catch (Exception ignored) {}
+                    }
+                    Log.e("xuexijilu", "saveFile failed", e);
                     Toast.makeText(MainActivity.this, "导出失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
                 }
-                pendingSaveName = null; pendingSaveContent = null;
             });
         }
 
@@ -404,33 +469,36 @@ public class MainActivity extends Activity {
          */
         @JavascriptInterface
         public boolean saveImage(String name, String dataUrl) {
+            Uri uri = null;
             try {
                 if (dataUrl == null || dataUrl.isEmpty()) return false;
                 int comma = dataUrl.indexOf(',');
                 String base64 = comma >= 0 ? dataUrl.substring(comma + 1) : dataUrl;
                 byte[] bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT);
                 if (bytes.length == 0) return false;
-                String fileName = (name == null || name.trim().isEmpty()) ? "学习周报.png" : name.trim();
-                if (!fileName.toLowerCase().endsWith(".png")) fileName = fileName + ".png";
+                String fileName = safeExportName(name, ".png");
                 ContentValues cv = new ContentValues();
                 cv.put(MediaStore.Images.Media.DISPLAY_NAME, fileName);
                 cv.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     cv.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/学习记录");
                 }
-                Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+                uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
                 if (uri == null) {
                     Log.e("xuexijilu", "saveImage insert failed");
                     return false;
                 }
-                OutputStream os = getContentResolver().openOutputStream(uri);
-                if (os == null) return false;
-                os.write(bytes);
-                os.flush();
-                os.close();
+                try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                    if (os == null) throw new IOException("open failed");
+                    os.write(bytes);
+                    os.flush();
+                }
                 Log.i("xuexijilu", "saveImage ok -> " + uri + " (" + bytes.length + " bytes)");
                 return true;
             } catch (Exception e) {
+                if (uri != null) {
+                    try { getContentResolver().delete(uri, null, null); } catch (Exception ignored) {}
+                }
                 Log.e("xuexijilu", "saveImage failed: " + e);
                 return false;
             }
@@ -442,13 +510,22 @@ public class MainActivity extends Activity {
             try {
                 File dir = new File(getFilesDir(), "backup");
                 if (!dir.exists() && !dir.mkdirs()) return;
-                File f = new File(dir, (name == null || name.trim().isEmpty()) ? "backup.json" : name.trim());
+                File f = new File(dir, safeExportName(name, ".json"));
                 try (FileWriter fw = new FileWriter(f, false)) {
                     fw.write(content == null ? "{}" : content);
                 }
             } catch (Exception e) {
                 Log.e("xuexijilu", "saveBackupQuietly failed: " + e);
             }
+        }
+
+        private String safeExportName(String name, String fallbackExtension) {
+            String result = name == null ? "" : name.trim();
+            if (result.isEmpty()) result = fallbackExtension.equals(".png") ? "学习周报" : "学习记录";
+            result = result.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+            if (result.isEmpty()) result = "export";
+            if (!result.toLowerCase().endsWith(fallbackExtension)) result += fallbackExtension;
+            return result;
         }
 
         /** 当前运行环境 */
@@ -505,7 +582,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         stopTimerNotification();
-        if (web != null) web.destroy();
+        if (web != null) {
+            web.loadUrl("about:blank");
+            web.destroy();
+            web = null;
+        }
         super.onDestroy();
     }
 }

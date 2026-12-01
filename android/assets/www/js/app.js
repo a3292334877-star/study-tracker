@@ -50,6 +50,8 @@ const tabbar = document.getElementById('tabbar');
 let currentCleanup = null;
 let currentPage = null;      // 当前渲染出来的页面对象（可能带局部刷新 refresh()）
 let currentRoute = '';
+let storageWarnBound = false;
+let pendingFocus = null;
 
 /* 同一个任务（一次点击/一次弹层回调）里只重建一次页面：
    store 订阅已经重绘过，视图随后再调 ctx.refresh() 就跳过（v1.5 去掉重复渲染） */
@@ -62,10 +64,12 @@ function markRendered() {
 
 function parseHash() {
   const raw = location.hash.replace(/^#\/?/, '') || 'home';
-  const [path, search] = raw.split('?');
+  const queryIndex = raw.indexOf('?');
+  const path = queryIndex < 0 ? raw : raw.slice(0, queryIndex);
+  const search = queryIndex < 0 ? '' : raw.slice(queryIndex + 1);
   const query = {};
   new URLSearchParams(search || '').forEach((v, k) => { query[k] = v; });
-  const name = ROUTES[path] ? path : 'home';
+  const name = Object.prototype.hasOwnProperty.call(ROUTES, path) ? path : 'home';
   return { name, query };
 }
 
@@ -76,9 +80,27 @@ const ctx = {
   onLeave(fn) { currentCleanup = fn; },
 };
 
+function runCleanup() {
+  const cleanup = currentCleanup;
+  currentCleanup = null;
+  if (typeof cleanup !== 'function') return;
+  try { cleanup(); } catch (err) { console.error('[cleanup]', err); }
+}
+
+function pageError(error, title = '页面暂时无法显示') {
+  console.error('[view]', error);
+  currentPage = null;
+  currentRoute = '';
+  titleEl.textContent = title;
+  subEl.textContent = '请切换到其他页面后重试，已有数据不会受影响。';
+  view.innerHTML = `<section class="card"><p class="hint">页面加载失败，请稍后重试。</p><button class="btn primary" type="button" id="view-retry">重新加载</button></section>`;
+  view.querySelector('#view-retry').addEventListener('click', () => render());
+}
+
 /* 数据变化后的刷新：视图自己声明了 refresh() 就让视图局部更新（记录页据此
    保住筛选条件、已加载页数与滚动位置），否则整页重建并保持滚动位置 */
 function softRefresh() {
+  if (isSheetOpen()) return;
   if (currentPage && typeof currentPage.refresh === 'function') {
     try {
       currentPage.refresh();
@@ -94,37 +116,72 @@ function softRefresh() {
 function render({ keepScroll = false } = {}) {
   const { name, query } = parseHash();
   const scrollY = keepScroll ? window.scrollY : 0;
+  const routeChanged = name !== currentRoute;
+  runCleanup();
+  currentPage = null;
+  const registered = [];
+  let mounted = false;
+  const pageCleanup = () => {
+    if (!mounted) return;
+    mounted = false;
+    registered.forEach((fn) => {
+      try { fn(); } catch (err) { console.error('[cleanup]', err); }
+    });
+  };
+  ctx.onLeave = (fn) => {
+    if (typeof fn !== 'function') return;
+    if (mounted) registered.push(fn);
+    else {
+      try { fn(); } catch (err) { console.error('[cleanup]', err); }
+    }
+  };
   ctx.query = query;
 
-  if (typeof currentCleanup === 'function') {
-    try { currentCleanup(); } catch (err) { console.error(err); }
-    currentCleanup = null;
-  }
+  try {
+    const page = ROUTES[name](ctx);
+    if (!page || typeof page.html !== 'string') throw new TypeError('Invalid view');
+    titleEl.textContent = page.title;
+    subEl.textContent = page.sub || '';
+    view.innerHTML = page.html;
+    mounted = true;
+    if (registered.length) currentCleanup = pageCleanup;
+    if (typeof page.mount === 'function') page.mount(view);
+    if (typeof page.cleanup === 'function') registered.push(page.cleanup);
+    currentCleanup = registered.length ? pageCleanup : null;
+    currentPage = page;
+    currentRoute = name;
+    markRendered();
 
-  const page = ROUTES[name](ctx);
-  titleEl.textContent = page.title;
-  subEl.textContent = page.sub || '';
-  view.innerHTML = page.html;
-  const registered = [];
-  ctx.onLeave = (fn) => { if (typeof fn === 'function') registered.push(fn); };
-  if (typeof page.mount === 'function') {
-    try { page.mount(view); } catch (err) { console.error('[mount]', err); }
-  }
-  if (typeof page.cleanup === 'function') registered.push(page.cleanup);
-  if (registered.length) currentCleanup = () => registered.forEach((fn) => fn());
-  currentPage = page;
-  currentRoute = name;
-  markRendered();
+    tabbar.querySelectorAll('.tab').forEach((tab) => {
+      const active = tab.dataset.route === name;
+      tab.classList.toggle('active', active);
+      if (active) tab.setAttribute('aria-current', 'page');
+      else tab.removeAttribute('aria-current');
+    });
+    document.title = `${page.title} · 学习记录`;
+    // 无障碍：路由切换时给读屏播报页面名
+    const srStatus = document.getElementById('sr-status');
+    if (srStatus) srStatus.textContent = `${page.title}${page.sub ? `，${page.sub}` : ''}`;
+    if (keepScroll) window.scrollTo({ top: scrollY, behavior: 'auto' });
+    else window.scrollTo({ top: 0, behavior: 'auto' });
 
-  tabbar.querySelectorAll('.tab').forEach((tab) => {
-    tab.classList.toggle('active', tab.dataset.route === name);
-  });
-  document.title = `${page.title} · 学习记录`;
-  // 无障碍：路由切换时给读屏播报页面名
-  const srStatus = document.getElementById('sr-status');
-  if (srStatus) srStatus.textContent = `${page.title}${page.sub ? `，${page.sub}` : ''}`;
-  if (keepScroll) window.scrollTo({ top: scrollY, behavior: 'auto' });
-  else window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' });
+    if (routeChanged && !isSheetOpen()) {
+      const active = document.activeElement;
+      if (active && (active === document.body || view.contains(active))) {
+        titleEl.tabIndex = -1;
+        pendingFocus?.();
+        pendingFocus = () => {
+          pendingFocus = null;
+          if (currentRoute === name && !isSheetOpen()) titleEl.focus({ preventScroll: true });
+        };
+        requestAnimationFrame(pendingFocus);
+      }
+    }
+  } catch (err) {
+    pageCleanup();
+    ctx.onLeave = () => {};
+    pageError(err);
+  }
 }
 
 /* ---------- 初始化 ---------- */
@@ -133,6 +190,8 @@ function showStorageWarn() {
   const bar = document.getElementById('storage-warn');
   if (!bar) return;
   bar.hidden = false;
+  if (storageWarnBound) return;
+  storageWarnBound = true;
   const closeBtn = bar.querySelector('[data-close]');
   if (closeBtn) closeBtn.onclick = () => { bar.hidden = true; };
   const link = bar.querySelector('a[href^="#/me"]');
@@ -182,12 +241,21 @@ function boot() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && isSheetOpen()) closeSheet();
   });
+  document.addEventListener('focusin', (e) => {
+    if (!isSheetOpen() || document.getElementById('sheet').contains(e.target)) return;
+    e.stopPropagation();
+    if (!pendingFocus) return;
+    const focus = pendingFocus;
+    pendingFocus = null;
+    focus();
+  }, true);
 
   // 数据变化时刷新当前页（计时页自己订阅，避免重绘打断动画）
   subscribe(() => {
     pushWidget();
     const { name } = parseHash();
     if (name === 'timer') return;
+    if (isSheetOpen()) return;
     if (name !== currentRoute) { render(); return; }
     softRefresh();
   });

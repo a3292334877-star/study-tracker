@@ -1,8 +1,5 @@
 /* 统计视图：学了多久、学了什么、坚持了几天 */
-import {
-  getState, lastNDays, getSubject, streak,
-  rangeSummary, bestDay, longestStreak, allSessions,
-} from '../store.js';
+import { getState, getSubject, lastNDays } from '../store.js';
 import {
   esc, fmtMin, fmtMinShort, dateKey, addDays, startOfWeek, parseKey, monthDayCN,
   openSheet, closeSheet, toast, haptic,
@@ -73,8 +70,131 @@ function rangeKeys(range, weekStart, custom) {
   return Array.from({ length: total }, (_, i) => dateKey(addDays(first, i)));
 }
 
-/* 对比口径：本周 vs 上周（按 weekStart）、本月 vs 上月、全部 vs 最近 30 天 / 此前 30 天 */
-function compareOf(range, weekStart, custom) {
+function recentDayList(count, dayTotals, endDate = new Date()) {
+  const days = [];
+  for (let i = count - 1; i >= 0; i -= 1) {
+    const date = addDays(endDate, -i);
+    const key = dateKey(date);
+    days.push({ date, key, minutes: dayTotals.get(key)?.minutes || 0 });
+  }
+  return days;
+}
+
+function addRecentSession(list, session) {
+  if (list.length < 5) {
+    list.push(session);
+    list.sort((a, b) => b.end - a.end);
+    return;
+  }
+  const last = list[list.length - 1];
+  if (session.end < last.end) return;
+  let index = list.length;
+  while (index > 0 && list[index - 1].end < session.end) index -= 1;
+  list.splice(index, 0, session);
+  list.pop();
+}
+
+function aggregateSessions(sessions, {
+  rangeSet,
+  comparison,
+  trendStart,
+  goalIndexByKey,
+}) {
+  const dayTotals = new Map();
+  const bySubject = new Map();
+  const tagMap = new Map();
+  const trendBySubject = new Map();
+  const trendTotals = new Map();
+  const goalTotals = goalIndexByKey ? Array.from({ length: 8 }, () => new Map()) : [];
+  const hourBars = Array.from({ length: 24 }, () => 0);
+  const rangeDays = new Set();
+  const recent = [];
+
+  let totalMin = 0;
+  let allMin = 0;
+  let rangeCount = 0;
+  let compareCur = 0;
+  let comparePrev = 0;
+
+  sessions.forEach((session) => {
+    const key = dateKey(new Date(session.end));
+    let day = dayTotals.get(key);
+    if (!day) {
+      day = { minutes: 0, count: 0 };
+      dayTotals.set(key, day);
+    }
+    day.minutes += session.minutes;
+    day.count += 1;
+    allMin += session.minutes;
+
+    if (key >= comparison.currentFromKey && key <= comparison.currentToKey) compareCur += session.minutes;
+    if (key >= comparison.prevFromKey && key <= comparison.prevToKey) comparePrev += session.minutes;
+
+    if (key >= trendStart) {
+      const subjectId = session.subjectId || '__none';
+      let dayMap = trendBySubject.get(subjectId);
+      if (!dayMap) {
+        dayMap = new Map();
+        trendBySubject.set(subjectId, dayMap);
+        trendTotals.set(subjectId, 0);
+      }
+      dayMap.set(key, (dayMap.get(key) || 0) + session.minutes);
+      trendTotals.set(subjectId, trendTotals.get(subjectId) + session.minutes);
+    }
+
+    if (goalIndexByKey) {
+      const weekIndex = goalIndexByKey.get(key);
+      if (weekIndex !== undefined) {
+        const subjectId = session.subjectId || '__none';
+        const totals = goalTotals[weekIndex];
+        totals.set(subjectId, (totals.get(subjectId) || 0) + session.minutes);
+      }
+    }
+
+    if (!rangeSet.has(key)) return;
+    rangeCount += 1;
+    totalMin += session.minutes;
+    rangeDays.add(key);
+    addRecentSession(recent, session);
+    hourBars[new Date(session.start).getHours()] += session.minutes;
+
+    const subjectId = session.subjectId || '__none';
+    const subject = bySubject.get(subjectId) || { min: 0, count: 0 };
+    subject.min += session.minutes;
+    subject.count += 1;
+    bySubject.set(subjectId, subject);
+
+    const tags = Array.isArray(session.tags) ? session.tags : [];
+    for (const tag of tags) {
+      let row = tagMap.get(tag);
+      if (!row) {
+        row = { tag, count: 0, minutes: 0 };
+        tagMap.set(tag, row);
+      }
+      row.count += 1;
+      row.minutes += session.minutes || 0;
+    }
+  });
+
+  return {
+    dayTotals,
+    bySubject,
+    tagMap,
+    trendBySubject,
+    trendTotals,
+    goalTotals,
+    hourBars,
+    recent,
+    rangeDays,
+    totalMin,
+    allMin,
+    rangeCount,
+    compareCur,
+    comparePrev,
+  };
+}
+
+function comparisonPeriod(range, weekStart, custom) {
   const now = new Date();
   let curLabel = '本周';
   let prevLabel = '上周';
@@ -113,10 +233,17 @@ function compareOf(range, weekStart, custom) {
     prevTo = addDays(start, -1);
   }
 
-  const cur = rangeSummary(dateKey(curFrom), dateKey(curTo)).minutes;
-  const prev = rangeSummary(dateKey(prevFrom), dateKey(prevTo)).minutes;
+  return {
+    curLabel,
+    prevLabel,
+    currentFromKey: dateKey(curFrom),
+    currentToKey: dateKey(curTo),
+    prevFromKey: dateKey(prevFrom),
+    prevToKey: dateKey(prevTo),
+  };
+}
 
-  /* 上一周期没有记录时不给百分比（避免除以 0），数值位直接显示「无记录」 */
+function comparisonResult(period, cur, prev) {
   const prevText = prev > 0 ? fmtMinShort(prev) : '无记录';
   const showDelta = prev > 0;
   let deltaText = '';
@@ -124,7 +251,7 @@ function compareOf(range, weekStart, custom) {
   if (showDelta) {
     const pct = Math.round(((cur - prev) / prev) * 100);
     if (pct === 0) {
-      deltaText = `与${prevLabel}持平`;
+      deltaText = `与${period.prevLabel}持平`;
     } else if (pct > 0) {
       deltaText = `↑ ${pct}%`;
       deltaKind = 'up';
@@ -133,11 +260,94 @@ function compareOf(range, weekStart, custom) {
       deltaKind = 'down';
     }
   }
-  return { curLabel, prevLabel, cur, prev, prevText, showDelta, deltaText, deltaKind };
+  return {
+    curLabel: period.curLabel,
+    prevLabel: period.prevLabel,
+    cur,
+    prev,
+    prevText,
+    showDelta,
+    deltaText,
+    deltaKind,
+  };
+}
+
+function subjectRowsFrom(bySubject) {
+  const rows = [];
+  bySubject.forEach((value, id) => {
+    const subject = getSubject(id);
+    rows.push({
+      id,
+      name: subject?.name || '未分类',
+      color: subject?.color || '#98a0b3',
+      emoji: subject?.emoji || '📘',
+      min: value.min,
+      count: value.count,
+    });
+  });
+  rows.sort((a, b) => b.min - a.min || b.count - a.count);
+  return rows;
+}
+
+function tagRowsFrom(tagMap) {
+  const rows = [...tagMap.values()];
+  rows.sort((a, b) => b.minutes - a.minutes || b.count - a.count || (a.tag < b.tag ? -1 : 1));
+  return rows.slice(0, 8);
+}
+
+function streakFromDays(dayTotals, todayKey) {
+  let cursor = todayKey;
+  if (!dayTotals.get(cursor)?.count) cursor = dateKey(addDays(parseKey(cursor), -1));
+  let days = 0;
+  while (dayTotals.get(cursor)?.count) {
+    days += 1;
+    cursor = dateKey(addDays(parseKey(cursor), -1));
+  }
+  return days;
+}
+
+function longestStreakFromDays(dayTotals) {
+  const keys = [...dayTotals.keys()].sort();
+  let best = 0;
+  let run = 0;
+  let prev = null;
+  keys.forEach((key) => {
+    if (!dayTotals.get(key)?.count) return;
+    run = prev && dateKey(addDays(parseKey(prev), 1)) === key ? run + 1 : 1;
+    prev = key;
+    if (run > best) best = run;
+  });
+  return best;
+}
+
+function bestDayFromDays(dayTotals) {
+  let best = null;
+  dayTotals.forEach((day, key) => {
+    if (day.minutes > 0 && (!best || day.minutes > best.minutes)) {
+      best = { key, minutes: day.minutes, count: day.count };
+    }
+  });
+  return best;
+}
+
+function peakHourOf(hourBars) {
+  let peakHour = -1;
+  hourBars.forEach((minutes, hour) => {
+    if (minutes > 0 && (peakHour < 0 || minutes > hourBars[peakHour])) peakHour = hour;
+  });
+  return peakHour;
+}
+
+/* 对比口径：本周 vs 上周（按 weekStart）、本月 vs 上月、全部 vs 最近 30 天 / 此前 30 天 */
+function compareOf(period, aggregates) {
+  return comparisonResult(period, aggregates.compareCur, aggregates.comparePrev);
 }
 
 export function renderStats(ctx) {
   const state = getState();
+  const controller = new AbortController();
+  const now = new Date();
+  const todayKey = dateKey(now);
   const custom = readCustom(ctx.query);
   let range = RANGES.some((r) => r.key === ctx.query.range) ? ctx.query.range : 'week';
   if (range === 'custom' && !custom) range = 'week';
@@ -146,50 +356,38 @@ export function renderStats(ctx) {
   const keySet = new Set(keys);
   const rangeLabel = rangeLabelText(range, custom);
 
-  const inRange = state.sessions.filter((s) => keySet.has(dateKey(new Date(s.end))));
-  const totalMin = inRange.reduce((sum, s) => sum + s.minutes, 0);
-  const activeDays = new Set(inRange.map((s) => dateKey(new Date(s.end)))).size;
+  const TREND_N = 28;
+  const comparison = comparisonPeriod(range, weekStart, custom);
+  const goalSubjects = state.subjects.filter((s) => (s.goalMinWeek || 0) > 0);
+  const goalIndexByKey = goalSubjects.length ? new Map() : null;
+  if (goalIndexByKey) {
+    const currentWeekStart = startOfWeek(now, weekStart);
+    for (let index = 0; index < 8; index += 1) {
+      const weekStartDay = addDays(currentWeekStart, -7 * (7 - index));
+      for (let day = 0; day < 7; day += 1) {
+        goalIndexByKey.set(dateKey(addDays(weekStartDay, day)), index);
+      }
+    }
+  }
+
+  const aggregates = aggregateSessions(state.sessions, {
+    rangeSet: keySet,
+    comparison,
+    trendStart: dateKey(addDays(now, -(TREND_N - 1))),
+    goalIndexByKey,
+  });
+  const totalMin = aggregates.totalMin;
+  const activeDays = aggregates.rangeDays.size;
   const avg = activeDays ? Math.round(totalMin / activeDays) : 0;
-  const streakDays = streak();
-  const perDay = activeDays ? (inRange.length / activeDays) : 0;
+  const streakDays = streakFromDays(aggregates.dayTotals, todayKey);
+  const perDay = activeDays ? (aggregates.rangeCount / activeDays) : 0;
 
   /* 按科目聚合：时长 + 记录条数 */
-  const bySubject = new Map();
-  inRange.forEach((s) => {
-    const id = s.subjectId || '__none';
-    const cur = bySubject.get(id) || { min: 0, count: 0 };
-    cur.min += s.minutes;
-    cur.count += 1;
-    bySubject.set(id, cur);
-  });
-  const subjectRows = [...bySubject.entries()]
-    .map(([id, v]) => {
-      const subject = getSubject(id);
-      return {
-        id,
-        name: subject?.name || '未分类',
-        color: subject?.color || '#98a0b3',
-        emoji: subject?.emoji || '📘',
-        min: v.min,
-        count: v.count,
-      };
-    })
-    .sort((a, b) => b.min - a.min || b.count - a.count);
+  const subjectRows = subjectRowsFrom(aggregates.bySubject);
   const maxSubject = Math.max(1, ...subjectRows.map((r) => r.min));
 
   /* v1.10：标签分布（跟随当前筛选范围，按累计时长排序，最多 8 个） */
-  const tagMap = new Map();
-  inRange.forEach((s) => {
-    (Array.isArray(s.tags) ? s.tags : []).forEach((t) => {
-      const row = tagMap.get(t) || { tag: t, count: 0, minutes: 0 };
-      row.count += 1;
-      row.minutes += s.minutes || 0;
-      tagMap.set(t, row);
-    });
-  });
-  const tagRows = [...tagMap.values()]
-    .sort((a, b) => b.minutes - a.minutes || b.count - a.count || (a.tag < b.tag ? -1 : 1))
-    .slice(0, 8);
+  const tagRows = tagRowsFrom(aggregates.tagMap);
   const tagMax = Math.max(1, ...tagRows.map((r) => r.minutes || r.count));
 
   /* 本周目标进度（仅周视图展示） */
@@ -203,62 +401,44 @@ export function renderStats(ctx) {
   const weekGoalDone = weekGoalRows.filter((g) => g.min >= g.goalMinWeek).length;
 
   /* 图表：本周按「本周一到周日」，其余按最近若干天 */
-  const minByKey = new Map();
-  state.sessions.forEach((s) => {
-    const k = dateKey(new Date(s.end));
-    minByKey.set(k, (minByKey.get(k) || 0) + s.minutes);
-  });
   /* v1.37：自定义区间内天数不多时逐日画；区间太长就只画最近 31 天，避免柱子挤出屏幕 */
   let chartDays;
   let chartNote;
+  const chartMinutes = (key) => aggregates.dayTotals.get(key)?.minutes || 0;
   if (range === 'week') {
-    chartDays = keys.map((k) => ({ key: k, date: parseKey(k), minutes: minByKey.get(k) || 0 }));
+    chartDays = keys.map((k) => ({ key: k, date: parseKey(k), minutes: chartMinutes(k) }));
     chartNote = '本周';
   } else if (range === 'custom' && custom) {
-    const all = keys.map((k) => ({ key: k, date: parseKey(k), minutes: minByKey.get(k) || 0 }));
+    const all = keys.map((k) => ({ key: k, date: parseKey(k), minutes: chartMinutes(k) }));
     chartDays = all.length <= 31 ? all : all.slice(-31);
     chartNote = all.length <= 31 ? `区间 ${all.length} 天` : `区间最近 31 天`;
   } else {
-    chartDays = lastNDays(14);   // 月/全部：只画最近 14 天，避免 28 根柱在 390px 下横向溢出
+    chartDays = recentDayList(14, aggregates.dayTotals);   // 月/全部：只画最近 14 天，避免 28 根柱在 390px 下横向溢出
     chartNote = `最近 ${chartDays.length} 天`;
   }
   const maxChart = Math.max(30, ...chartDays.map((d) => d.minutes));
-  const todayKey = dateKey(new Date());
 
   const total = fmtMin(totalMin);
-  const recent = inRange.slice().sort((a, b) => b.end - a.end).slice(0, 5);
+  const recent = aggregates.recent;
 
   /* v1.4：周/月/全部 的环比对比（口径见 compareOf） */
-  const cmp = compareOf(range, weekStart, custom);
+  const cmp = compareOf(comparison, aggregates);
 
   /* v1.4：历史最好成绩（与当前时间段无关） */
-  const longestDays = longestStreak();
-  const bestInfo = bestDay();
+  const longestDays = longestStreakFromDays(aggregates.dayTotals);
+  const bestInfo = bestDayFromDays(aggregates.dayTotals);
   const bestDateText = bestInfo ? monthDayCN(parseKey(bestInfo.key)) : '—';
   const bestMinText = bestInfo ? fmtMinShort(bestInfo.minutes) : '';
-  const allMin = allSessions().reduce((sum, s) => sum + s.minutes, 0);
+  const allMin = aggregates.allMin;
 
   /* v1.7：最近 28 天科目趋势（折线取最活跃的 4 个科目） */
-  const TREND_N = 28;
-  const trendDays = lastNDays(TREND_N);
-  const trendStart = trendDays[0].key;
-  const trendBySubject = new Map();   // subjectId -> Map(dayKey -> minutes)
-  const trendTotals = new Map();      // subjectId -> total minutes
-  state.sessions.forEach((s) => {
-    const k = dateKey(new Date(s.end));
-    if (k < trendStart) return;
-    const id = s.subjectId || '__none';
-    if (!trendBySubject.has(id)) { trendBySubject.set(id, new Map()); trendTotals.set(id, 0); }
-    const dayMap = trendBySubject.get(id);
-    dayMap.set(k, (dayMap.get(k) || 0) + s.minutes);
-    trendTotals.set(id, trendTotals.get(id) + s.minutes);
-  });
-  const trendSeries = [...trendTotals.entries()]
+  const trendDays = recentDayList(TREND_N, aggregates.dayTotals);
+  const trendSeries = [...aggregates.trendTotals.entries()]
     .sort((a, b) => b[1] - a[1])
     .slice(0, 4)
     .map(([id]) => {
       const subject = getSubject(id);
-      const dayMap = trendBySubject.get(id);
+      const dayMap = aggregates.trendBySubject.get(id);
       return {
         name: subject?.name || '未分类',
         color: subject?.color || '#98a0b3',
@@ -266,40 +446,27 @@ export function renderStats(ctx) {
         points: trendDays.map((d) => dayMap.get(d.key) || 0),
       };
     });
-  const trendDayTotals = trendDays.map((d) => {
-    let sum = 0;
-    trendBySubject.forEach((m) => { sum += m.get(d.key) || 0; });
-    return sum;
-  });
+  const trendDayTotals = trendDays.map((d) => aggregates.dayTotals.get(d.key)?.minutes || 0);
   const trendMaxDay = Math.max(30, ...trendDayTotals);
   const trendChart = { days: trendDays, max: trendMaxDay, series: trendSeries };
 
   /* v1.7：学习时段分布（按记录开始时间，跟随当前筛选范围） */
-  const hourBars = Array.from({ length: 24 }, () => 0);
-  inRange.forEach((s) => {
-    hourBars[new Date(s.start).getHours()] += s.minutes;
-  });
+  const hourBars = aggregates.hourBars;
   const hourMax = Math.max(30, ...hourBars);
-  let peakHour = -1;
-  hourBars.forEach((m, h) => { if (m > 0 && (peakHour < 0 || m > hourBars[peakHour])) peakHour = h; });
+  const peakHour = peakHourOf(hourBars);
 
   /* v1.7：周目标达成历史（最近 8 周，每周达成目标的科目占比） */
-  const goalSubjects = state.subjects.filter((s) => (s.goalMinWeek || 0) > 0);
-  const goalHistory = goalSubjects.length ? Array.from({ length: 8 }, (_, i) => {
-    const ws = addDays(startOfWeek(new Date(), weekStart), -7 * (7 - i));
+  const currentWeekStart = startOfWeek(now, weekStart);
+  const goalHistory = goalSubjects.length ? Array.from({ length: 8 }, (_, index) => {
+    const ws = addDays(currentWeekStart, -7 * (7 - index));
     const from = dateKey(ws);
     const to = dateKey(addDays(ws, 6));
-    const per = new Map();
-    state.sessions.forEach((s) => {
-      const k = dateKey(new Date(s.end));
-      if (k < from || k > to) return;
-      const id = s.subjectId || '__none';
-      per.set(id, (per.get(id) || 0) + s.minutes);
-    });
+    const per = aggregates.goalTotals[index];
     const met = goalSubjects.filter((g) => (per.get(g.id) || 0) >= g.goalMinWeek).length;
-    return { from, met, total: goalSubjects.length, pct: Math.round((met / goalSubjects.length) * 100), isNow: i === 7 };
+    return { from, met, total: goalSubjects.length, pct: Math.round((met / goalSubjects.length) * 100), isNow: index === 7 };
   }) : [];
 
+  const heat = heatmap(weekStart);
   const html = `
     <div class="seg fade-in" id="range-seg">
       ${RANGES.map((r) => `<button type="button" data-range="${r.key}" class="${r.key === range ? 'on' : ''}" aria-pressed="${r.key === range ? 'true' : 'false'}">${r.label}</button>`).join('')}
@@ -308,7 +475,7 @@ export function renderStats(ctx) {
     <section class="hero fade-in" style="margin-top:12px">
       <div class="hero-label">${rangeLabel}学习</div>
       <div class="hero-value" aria-live="polite"><b>${total.value}</b><span>${total.unit}</span></div>
-      <div class="hero-sub">${inRange.length} 条记录 · ${activeDays} 天 · 平均每学 ${fmtMinShort(avg)}</div>
+      <div class="hero-sub">${aggregates.rangeCount} 条记录 · ${activeDays} 天 · 平均每学 ${fmtMinShort(avg)}</div>
     </section>
 
     <div class="stats-cmp fade-in" role="group" aria-label="${cmp.curLabel}与${cmp.prevLabel}对比">
@@ -322,7 +489,7 @@ export function renderStats(ctx) {
 
     <div class="stat-grid fade-in">
       <div class="stat"><b>${streakDays}<small>天</small></b><span>连续记录</span></div>
-      <div class="stat"><b>${inRange.length}<small>条</small></b><span>学习记录</span></div>
+      <div class="stat"><b>${aggregates.rangeCount}<small>条</small></b><span>学习记录</span></div>
       <div class="stat"><b>${activeDays}<small>天</small></b><span>学习天数</span></div>
     </div>
 
@@ -378,7 +545,7 @@ export function renderStats(ctx) {
 
     <section class="card fade-in">
       <div class="card-title"><h3>时段分布</h3><span class="more">${rangeLabel} · 按开始时间</span></div>
-      ${inRange.length ? `
+      ${aggregates.rangeCount ? `
       <div class="chart chart-hours">
         ${hourBars.map((m, h) => {
           const pct = Math.max(m ? 4 : 2, Math.round((m / hourMax) * 100));
@@ -466,7 +633,7 @@ export function renderStats(ctx) {
 
     <section class="card fade-in">
       <div class="card-title"><h3>记录热力</h3><span class="more">最近 8 周</span></div>
-      ${heatmap(weekStart)}
+      ${heat}
     </section>
   `;
 
@@ -537,51 +704,65 @@ export function renderStats(ctx) {
   }
 
   function mount(root) {
-    root.querySelectorAll('[data-drill-subject]').forEach((row) => {
-      row.addEventListener('click', () => { haptic(); ctx.go(drillHref({ subject: row.dataset.drillSubject })); });
-    });
-    root.querySelectorAll('[data-drill-tag]').forEach((row) => {
-      row.addEventListener('click', () => { haptic(); ctx.go(drillHref({ tag: row.dataset.drillTag })); });
-    });
-    root.querySelectorAll('[data-range]').forEach((b) => {
-      b.addEventListener('click', () => {
-        if (b.dataset.range === 'custom') { openCustomRange(); return; }
-        ctx.go('#/stats?range=' + b.dataset.range);
-      });
-    });
-    root.querySelectorAll('[data-day]').forEach((b) => {
-      b.addEventListener('click', () => openDaySheet(b.dataset.day, () => ctx.refresh()));
-    });
-    root.querySelectorAll('[data-session]').forEach((row) => {
-      row.addEventListener('click', () => {
-        openRecordSheet({ id: row.dataset.session, onChange: () => ctx.refresh() });
-      });
-    });
-    root.querySelectorAll('[data-goal]').forEach((row) => {
-      row.addEventListener('click', () => {
-        const subject = getSubject(row.dataset.goal);
-        if (subject) location.hash = '#/subjects';
-      });
-    });
-    const posterBtn = root.querySelector('[data-act="report-poster"]');
-    if (posterBtn) posterBtn.addEventListener('click', () => openPosterSheet());
-    const textBtn = root.querySelector('[data-act="report-text"]');
-    if (textBtn) textBtn.addEventListener('click', copyWeeklyText);
-    const weeklyReportBtn = root.querySelector('[data-act="weekly-report"]');
-    if (weeklyReportBtn) weeklyReportBtn.addEventListener('click', () => { ctx.go('#/weekly'); });
-    const streakBtn = root.querySelector('[data-act="streak-card"]');
-    if (streakBtn) streakBtn.addEventListener('click', () => openStreakCard());
-    const reviewBtn = root.querySelector('[data-act="year-review"]');
-    if (reviewBtn) reviewBtn.addEventListener('click', () => { ctx.go('#/review?year=' + new Date().getFullYear()); });
-    const calendarBtn = root.querySelector('[data-act="calendar"]');
-    if (calendarBtn) calendarBtn.addEventListener('click', () => { ctx.go('#/calendar?year=' + new Date().getFullYear()); });
-    const insightsBtn = root.querySelector('[data-act="insights"]');
-    if (insightsBtn) insightsBtn.addEventListener('click', () => { ctx.go('#/insights?range=30'); });
-    const monthReportBtn = root.querySelector('[data-act="month-report"]');
-    if (monthReportBtn) monthReportBtn.addEventListener('click', () => {
-      const now = new Date();
-      ctx.go('#/monthly?year=' + now.getFullYear() + '&month=' + (now.getMonth() + 1));
-    });
+    root.addEventListener('click', (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target) return;
+
+      const drillSubject = target.closest('[data-drill-subject]');
+      if (drillSubject) {
+        haptic();
+        ctx.go(drillHref({ subject: drillSubject.dataset.drillSubject }));
+        return;
+      }
+
+      const drillTag = target.closest('[data-drill-tag]');
+      if (drillTag) {
+        haptic();
+        ctx.go(drillHref({ tag: drillTag.dataset.drillTag }));
+        return;
+      }
+
+      const rangeButton = target.closest('[data-range]');
+      if (rangeButton) {
+        if (rangeButton.dataset.range === 'custom') openCustomRange();
+        else ctx.go('#/stats?range=' + rangeButton.dataset.range);
+        return;
+      }
+
+      const dayButton = target.closest('[data-day]');
+      if (dayButton) {
+        openDaySheet(dayButton.dataset.day, () => ctx.refresh());
+        return;
+      }
+
+      const sessionRow = target.closest('[data-session]');
+      if (sessionRow) {
+        openRecordSheet({ id: sessionRow.dataset.session, onChange: () => ctx.refresh() });
+        return;
+      }
+
+      const goalRow = target.closest('[data-goal]');
+      if (goalRow) {
+        if (getSubject(goalRow.dataset.goal)) location.hash = '#/subjects';
+        return;
+      }
+
+      const actionButton = target.closest('[data-act]');
+      if (!actionButton) return;
+      switch (actionButton.dataset.act) {
+        case 'report-poster': openPosterSheet(); break;
+        case 'report-text': copyWeeklyText(); break;
+        case 'weekly-report': ctx.go('#/weekly'); break;
+        case 'streak-card': openStreakCard(); break;
+        case 'year-review': ctx.go('#/review?year=' + now.getFullYear()); break;
+        case 'calendar': ctx.go('#/calendar?year=' + now.getFullYear()); break;
+        case 'insights': ctx.go('#/insights?range=30'); break;
+        case 'month-report':
+          ctx.go('#/monthly?year=' + now.getFullYear() + '&month=' + (now.getMonth() + 1));
+          break;
+        default: break;
+      }
+    }, { signal: controller.signal });
     const trendCanvas = root.querySelector('#trend-canvas');
     if (trendCanvas && trendSeries.length) drawTrendChart(trendCanvas, trendChart);
   }
@@ -744,23 +925,38 @@ export function renderStats(ctx) {
     });
   }
 
-  return { title: '统计', sub: '看见自己的积累', html, mount };
+  return {
+    title: '统计',
+    sub: '看见自己的积累',
+    html,
+    mount,
+    cleanup: () => controller.abort(),
+  };
 }
 
 function heatmap(weekStart) {
   const cells = [];
   const today = new Date();
+  const todayKey = dateKey(today);
   const start = startOfWeek(addDays(today, -7 * 7), weekStart);
-  const days = lastNDays(56, today);
-  const map = new Map(days.map((d) => [d.key, d.minutes]));
-  const maxMin = Math.max(30, ...days.map((d) => d.minutes));
+  const dayTotals = new Map();
+  getState().sessions.forEach((session) => {
+    const key = dateKey(new Date(session.end));
+    if (key >= todayKey) return;
+    const day = dayTotals.get(key) || { minutes: 0, count: 0 };
+    day.minutes += session.minutes;
+    day.count += 1;
+    dayTotals.set(key, day);
+  });
+  let maxMin = 30;
+  dayTotals.forEach((day) => { if (day.minutes > maxMin) maxMin = day.minutes; });
   const order = Array.from({ length: 8 * 7 }, (_, i) => addDays(start, i));
   order.forEach((d) => {
     const key = dateKey(d);
-    const min = map.get(key) || 0;
+    const min = dayTotals.get(key)?.minutes || 0;
     const level = min === 0 ? 0 : Math.min(4, Math.ceil((min / maxMin) * 4));
     const alpha = [0.06, 0.28, 0.48, 0.72, 1][level];
-    const future = key > dateKey(today);
+    const future = key > todayKey;
     cells.push(`<button type="button" data-day="${key}" title="${key} · ${fmtMinShort(min)}"${future ? ' disabled' : ''} style="aspect-ratio:1;padding:0;border:0;border-radius:5px;cursor:${future ? 'default' : 'pointer'};background:color-mix(in srgb,var(--primary) ${Math.round(alpha * 100)}%,var(--surface-2));${key === dateKey(today) ? 'outline:1.5px solid var(--primary);outline-offset:1px' : ''}${future ? ';opacity:.35' : ''}"></button>`);
   });
   return `<div class="heatmap" style="display:grid;grid-template-columns:repeat(7,1fr);gap:5px">${cells.join('')}</div>

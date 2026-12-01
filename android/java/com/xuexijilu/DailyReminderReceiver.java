@@ -22,6 +22,7 @@ public class DailyReminderReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        if (context == null) return;
         SharedPreferences sp = context.getSharedPreferences(
                 ReminderScheduler.PREFS, Context.MODE_PRIVATE);
         if (!sp.getBoolean(ReminderScheduler.KEY_ENABLED, false)) return;

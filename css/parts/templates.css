@@ -6,13 +6,10 @@
   padding:14px 14px 12px;box-shadow:var(--shadow-1);
 }
 .tpl-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
-.tpl-subject{
-  display:inline-flex;align-items:center;gap:6px;min-width:0;
-  font-size:12.5px;font-weight:600;color:var(--text-2);
-}
+.tpl-subject{display:inline-flex;align-items:center;gap:6px;min-width:0;font-size:12.5px;font-weight:600;color:var(--text-2);overflow:hidden}
 .tpl-dot{flex:none;width:8px;height:8px;border-radius:50%}
 .tpl-when{flex:none;font-size:11.5px;color:var(--text-3)}
-.tpl-title{font-size:15.5px;line-height:1.45;margin-top:7px;word-break:break-word}
+.tpl-title{font-size:15.5px;line-height:1.45;margin-top:7px;word-break:break-word;overflow-wrap:break-word}
 .tpl-tags{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
 .tpl-tag{
   display:inline-block;padding:2px 8px;border-radius:99px;
@@ -26,7 +23,6 @@
   color:var(--danger);font-size:12.5px;font-weight:600;border-radius:10px;
 }
 .tpl-clear:active{background:color-mix(in srgb,var(--danger) 10%,transparent)}
-.tpl-empty .empty .em{font-size:34px}
 .sheetx-tpl-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .sheetx-tpl-manage{
   height:36px;padding:0 14px;margin-top:11px;border-radius:12px;

@@ -6,13 +6,32 @@ export const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel
 export const pad = (n) => String(n).padStart(2, '0');
 export const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
 
+const ESC_MAP = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+const ESC_RE = /[&<>"']/g;
+const DATE_KEY_CACHE = new Map();
+const PARSE_KEY_CACHE = new Map();
+const DATE_CACHE_LIMIT = 512;
+
+function cacheGet(cache, key, create) {
+  const cached = cache.get(key);
+  if (cached !== undefined) return cached;
+  const value = create();
+  if (cache.size >= DATE_CACHE_LIMIT) cache.clear();
+  cache.set(key, value);
+  return value;
+}
+
 export const uid = () =>
   Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
 export function esc(str) {
-  return String(str ?? '').replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[c]);
+  return String(str ?? '').replace(ESC_RE, (c) => ESC_MAP[c]);
 }
 
 /* 搜索关键词高亮：先转义再加 <mark>，不会引入 HTML */
@@ -30,15 +49,21 @@ export function highlight(text, q) {
 
 /* ---------- 日期 ---------- */
 export function dateKey(d = new Date()) {
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const year = d.getFullYear();
+  const month = d.getMonth() + 1;
+  const day = d.getDate();
+  const key = year * 10000 + month * 100 + day;
+  return cacheGet(DATE_KEY_CACHE, key, () =>
+    `${year}-${pad(month)}-${pad(day)}`);
 }
 export function parseKey(key) {
-  const [y, m, d] = String(key).split('-').map(Number);
-  return new Date(y, m - 1, d);
+  return cacheGet(PARSE_KEY_CACHE, String(key), () => {
+    const [y, m, d] = String(key).split('-').map(Number);
+    return new Date(y, m - 1, d);
+  });
 }
 export function addDays(d, n) {
-  const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  x.setDate(x.getDate() + n);
+  const x = new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
   return x;
 }
 export function startOfWeek(d = new Date(), weekStart = 1) {
@@ -118,6 +143,7 @@ export function applyTheme(pref) {
 
 /* ---------- toast ---------- */
 let toastTimer = 0;
+let toastHideTimer = 0;
 export function toast(msg, ms = 1900) {
   const box = $('#toast');
   if (!box) return;
@@ -126,12 +152,14 @@ export function toast(msg, ms = 1900) {
   if (!box.getAttribute('aria-live')) box.setAttribute('aria-live', 'polite');
   box.textContent = msg;
   box.hidden = false;
-  requestAnimationFrame(() => box.classList.add('show'));
+  const showRaf = requestAnimationFrame(() => box.classList.add('show'));
   clearTimeout(toastTimer);
+  clearTimeout(toastHideTimer);
   toastTimer = setTimeout(() => {
+    cancelAnimationFrame(showRaf);
     box.classList.remove('show');
-    setTimeout(() => { box.hidden = true; }, 240);
-  }, ms);
+    toastHideTimer = setTimeout(() => { box.hidden = true; }, 240);
+  }, Math.max(0, ms));
 }
 
 /* ---------- 底部弹层 ---------- */
@@ -139,6 +167,8 @@ let sheetCloser = null;
 let sheetHideTimer = 0;
 let sheetLastFocus = null;
 let sheetTrap = null;
+let sheetFocusTimer = 0;
+let sheetShowRaf = 0;
 
 /* 弹层内可聚焦元素（用 getClientRects 判断可见，兼容 position:fixed） */
 function sheetFocusables(root) {
@@ -157,10 +187,13 @@ export function openSheet(html, onMount) {
   sheet.innerHTML = `<div class="sheet-handle"></div>${html}`;
   sheet.hidden = false;
   backdrop.hidden = false;
-  requestAnimationFrame(() => {
+  cancelAnimationFrame(sheetShowRaf);
+  sheetShowRaf = requestAnimationFrame(() => {
     sheet.classList.add('show');
     backdrop.classList.add('show');
   });
+  sheet.setAttribute('aria-hidden', 'false');
+  backdrop.setAttribute('aria-hidden', 'false');
   // 无障碍：声明为模态对话框，标题作为可读名称
   sheet.setAttribute('role', 'dialog');
   sheet.setAttribute('aria-modal', 'true');
@@ -186,7 +219,8 @@ export function openSheet(html, onMount) {
     else if (!e.shiftKey && active === last) { e.preventDefault(); first.focus(); }
   };
   document.addEventListener('keydown', sheetTrap, true);
-  setTimeout(() => {
+  clearTimeout(sheetFocusTimer);
+  sheetFocusTimer = setTimeout(() => {
     if (!isSheetOpen()) return;
     if (sheet.contains(document.activeElement)) return;
     const first = sheetFocusables(sheet)[0];
@@ -199,12 +233,16 @@ export function closeSheet() {
   if (!sheet || !backdrop) return;
   sheet.classList.remove('show');
   backdrop.classList.remove('show');
+  cancelAnimationFrame(sheetShowRaf);
   clearTimeout(sheetHideTimer);
+  clearTimeout(sheetFocusTimer);
   sheetHideTimer = setTimeout(() => {
     sheet.hidden = true;
     backdrop.hidden = true;
     sheet.innerHTML = '';
   }, 300);
+  sheet.setAttribute('aria-hidden', 'true');
+  backdrop.setAttribute('aria-hidden', 'true');
   sheetCloser = null;
   if (sheetTrap) { document.removeEventListener('keydown', sheetTrap, true); sheetTrap = null; }
   const back = sheetLastFocus;

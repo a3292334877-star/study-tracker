@@ -2,7 +2,7 @@
 import {
   taskOccurrences, nextTodoOccurrences, overdueTodos, rescheduleTodo, toggleTodo, setTodoDone, removeTodo, removeTodoSeries,
   addTodo, setTodoMinutes, getSubject, activeSubjects, normRepeat, repeatLabel, todoOverview, dateKey, addDays, parseKey,
-  getTodo, updateTodo, rescheduleTodoOccurrence,
+  updateTodo, rescheduleTodoOccurrence,
   completeTodoOccurrences, rescheduleTodoOccurrences, removeTodoOccurrences,
 } from '../store.js';
 import {
@@ -25,6 +25,29 @@ function dayDiff(from, to) {
 }
 
 const EDIT_MINUTES = [0, 15, 30, 45, 60, 90];
+
+function bindChipChoice(scope, selector, onPick) {
+  const chips = scope.querySelectorAll(selector);
+  chips.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      chips.forEach((b) => {
+        const on = b === btn;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      onPick(btn);
+    });
+  });
+}
+
+function rowKey(row) {
+  return row.dataset.id + '|' + row.dataset.occ;
+}
+
+function findOccurrence(key, id) {
+  return taskOccurrences(key, key).find((x) => x.id === id) || null;
+}
+
 /* v1.34：编辑任务弹层：内容 / 科目 / 预计时长 / 日期，返回 { text, subjectId, minutes, dateKey } 或 null。
    重复任务的内容改动套用到整个系列，日期改动只调整当前这一天。 */
 function openEditTodoSheet(item) {
@@ -75,26 +98,8 @@ function openEditTodoSheet(item) {
       (sheet) => {
         const input = sheet.querySelector('#todo-edit-text');
         const dateEl = sheet.querySelector('#todo-edit-date');
-        sheet.querySelectorAll('[data-edit-subject]').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            subjectId = btn.dataset.editSubject || null;
-            sheet.querySelectorAll('[data-edit-subject]').forEach((b) => {
-              const on = b === btn;
-              b.classList.toggle('on', on);
-              b.setAttribute('aria-pressed', on ? 'true' : 'false');
-            });
-          });
-        });
-        sheet.querySelectorAll('[data-edit-min]').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            minutes = Number(btn.dataset.editMin) || 0;
-            sheet.querySelectorAll('[data-edit-min]').forEach((b) => {
-              const on = b === btn;
-              b.classList.toggle('on', on);
-              b.setAttribute('aria-pressed', on ? 'true' : 'false');
-            });
-          });
-        });
+        bindChipChoice(sheet, '[data-edit-subject]', (btn) => { subjectId = btn.dataset.editSubject || null; });
+        bindChipChoice(sheet, '[data-edit-min]', (btn) => { minutes = Number(btn.dataset.editMin) || 0; });
         sheet.querySelector('[data-act="no"]').addEventListener('click', () => finish(null));
         sheet.querySelector('[data-act="yes"]').addEventListener('click', () => {
           const text = input.value.trim();
@@ -128,7 +133,7 @@ function collect(filter, q, subjectId) {
   }
   const map = new Map();
   items.forEach((t) => {
-    const key = t.id + '|' + t.occurrence;
+    const key = occKey(t);
     if (!map.has(key)) map.set(key, t);
   });
   let list = Array.from(map.values());
@@ -157,7 +162,8 @@ function taskRow(t, todayKey) {
   const subjectHtml = subj
     ? '<span class="plan-subject"><i style="background:' + (subj.color || 'var(--primary)') + '"></i>' + (subj.emoji || '📘') + ' ' + esc(subj.name) + '</span>'
     : '';
-  const repeatHtml = repeatLabel(t.repeat) ? '<span class="plan-repeat">' + repeatLabel(t.repeat) + '</span>' : '';
+  const repeat = repeatLabel(t.repeat);
+  const repeatHtml = repeat ? '<span class="plan-repeat">' + repeat + '</span>' : '';
   const durationHtml = t.minutes ? '<span class="plan-duration">⏱ ' + fmtMinShort(t.minutes) + '</span>' : '';
   const reschedHtml = isOverdue ? '<button class="todo-resched" type="button" data-act="resched" title="顺延到今天" aria-label="顺延到今天">顺延</button>' : '';
   const recordHtml = t.done ? '' : '<button class="task-record" type="button" data-act="record" title="记一笔" aria-label="记一笔">✎</button>';
@@ -188,8 +194,9 @@ function listHtml(list, filter, todayKey, tomorrowKey) {
   }
   const groups = new Map();
   list.forEach((t) => {
-    if (!groups.has(t.occurrence)) groups.set(t.occurrence, []);
-    groups.get(t.occurrence).push(t);
+    const bucket = groups.get(t.occurrence);
+    if (bucket) bucket.push(t);
+    else groups.set(t.occurrence, [t]);
   });
   return Array.from(groups.entries()).map((entry) => {
     const key = entry[0];
@@ -218,6 +225,8 @@ export function renderTodos(ctx) {
   const selected = new Set();
   let batchBar = null;
   let batchBtn = null;
+  let visible = [];
+  let visibleMap = new Map();
 
   const overview = todoOverview();
   const subjects = activeSubjects();
@@ -257,13 +266,22 @@ export function renderTodos(ctx) {
     + '<button class="chip todo-batch-chip" type="button" id="todo-batch-exit">退出</button>'
     + '</div>';
 
-  function currentItems() {
-    return collect(filter, q, subjectId);
+  function setVisibleList(list) {
+    visible = list;
+    visibleMap = new Map(list.map((t) => [occKey(t), t]));
   }
 
-  function selectedItems() {
-    const map = new Map(currentItems().map((t) => [occKey(t), t]));
-    return Array.from(selected).map((k) => map.get(k)).filter(Boolean);
+  function currentItems() {
+    return visible;
+  }
+
+  function selectedItems(predicate) {
+    const out = [];
+    selected.forEach((k) => {
+      const item = visibleMap.get(k);
+      if (item && (!predicate || predicate(item))) out.push(item);
+    });
+    return out;
   }
 
   function syncBatchBar() {
@@ -288,7 +306,7 @@ export function renderTodos(ctx) {
         el.prepend(pick);
       }
       if (!selectMode && pick) pick.remove();
-      el.classList.toggle('picked', selectMode && selected.has(el.dataset.id + '|' + el.dataset.occ));
+      el.classList.toggle('picked', selectMode && selected.has(rowKey(el)));
     });
     syncBatchBar();
   }
@@ -309,20 +327,18 @@ export function renderTodos(ctx) {
   }
 
   function batchComplete() {
-    const items = selectedItems().filter((t) => !t.done);
+    const items = selectedItems((t) => !t.done);
     if (!items.length) { toast('选中的任务都已完成'); return; }
-    const n = completeTodoOccurrences(items.map((t) => ({ id: t.id, date: t.occurrence })));
     exitSelect();
-    paint();
+    const n = completeTodoOccurrences(items.map((t) => ({ id: t.id, date: t.occurrence })));
     toast('已标记完成 ' + n + ' 项');
   }
 
   function batchSnooze() {
-    const items = selectedItems().filter((t) => !t.done && t.occurrence <= todayKey);
+    const items = selectedItems((t) => !t.done && t.occurrence <= todayKey);
     if (!items.length) { toast('选中任务里没有需要顺延的逾期任务'); return; }
-    const n = rescheduleTodoOccurrences(items.map((t) => ({ id: t.id, date: t.occurrence })), todayKey);
     exitSelect();
-    paint();
+    const n = rescheduleTodoOccurrences(items.map((t) => ({ id: t.id, date: t.occurrence })), todayKey);
     toast('已顺延 ' + n + ' 项到今天');
   }
 
@@ -335,9 +351,8 @@ export function renderTodos(ctx) {
       okText: '删除', danger: true,
     });
     if (!ok) return;
-    const n = removeTodoOccurrences(items.map((t) => ({ id: t.id, date: t.occurrence })));
     exitSelect();
-    paint();
+    const n = removeTodoOccurrences(items.map((t) => ({ id: t.id, date: t.occurrence })));
     toast('已删除 ' + n + ' 项任务');
   }
 
@@ -351,12 +366,12 @@ export function renderTodos(ctx) {
     });
     if (!ok) return;
     const n = rescheduleTodoOccurrences(items.map((t) => ({ id: t.id, date: t.occurrence })), todayKey);
-    paint();
     toast('已顺延 ' + n + ' 项任务到今天');
   }
 
   function paint() {
     const list = collect(filter, q, subjectId);
+    setVisibleList(list);
     bodyEl.innerHTML = listHtml(list, filter, todayKey, tomorrowKey);
     countEl.textContent = filter === 'done'
       ? '共 ' + list.length + ' 项已完成'
@@ -371,29 +386,15 @@ export function renderTodos(ctx) {
     batchBtn = root.querySelector('#todo-batch');
     const leaveSelect = () => { if (selectMode) exitSelect(); };
 
-    root.querySelectorAll('[data-filter]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        leaveSelect();
-        filter = btn.dataset.filter;
-        root.querySelectorAll('[data-filter]').forEach((b) => {
-          const on = b === btn;
-          b.classList.toggle('on', on);
-          b.setAttribute('aria-pressed', on ? 'true' : 'false');
-        });
-        paint();
-      });
+    bindChipChoice(root, '[data-filter]', (btn) => {
+      leaveSelect();
+      filter = btn.dataset.filter;
+      paint();
     });
-    root.querySelectorAll('[data-subject]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        leaveSelect();
-        subjectId = btn.dataset.subject || '';
-        root.querySelectorAll('[data-subject]').forEach((b) => {
-          const on = b === btn;
-          b.classList.toggle('on', on);
-          b.setAttribute('aria-pressed', on ? 'true' : 'false');
-        });
-        paint();
-      });
+    bindChipChoice(root, '[data-subject]', (btn) => {
+      leaveSelect();
+      subjectId = btn.dataset.subject || '';
+      paint();
     });
     const input = root.querySelector('#todo-q');
     const clr = root.querySelector('#todo-clr');
@@ -438,7 +439,7 @@ export function renderTodos(ctx) {
       const row = e.target instanceof Element ? e.target.closest('[data-occ]') : null;
       if (!row) return;
       if (selectMode) {
-        const k = row.dataset.id + '|' + row.dataset.occ;
+        const k = rowKey(row);
         if (selected.has(k)) selected.delete(k); else selected.add(k);
         row.classList.toggle('picked', selected.has(k));
         syncBatchBar();
@@ -457,7 +458,7 @@ export function renderTodos(ctx) {
       } else if (act === 'resched') {
         if (rescheduleTodo(id, todayKey)) toast('已顺延到今天');
       } else if (act === 'edit') {
-        const item = taskOccurrences(key, key).find((x) => x.id === id);
+        const item = findOccurrence(key, id);
         if (!item) return;
         haptic();
         const result = await openEditTodoSheet(item);
@@ -467,7 +468,7 @@ export function renderTodos(ctx) {
         if (result.dateKey !== key && rescheduleTodoOccurrence(id, key, result.dateKey)) toast('任务已更新并改期');
         else toast('任务已更新');
       } else if (act === 'record') {
-        const item = taskOccurrences(key, key).find((x) => x.id === id);
+        const item = findOccurrence(key, id);
         if (!item) return;
         haptic();
         openRecordSheet({
@@ -482,7 +483,7 @@ export function renderTodos(ctx) {
           removeTodo(id, key);
           return;
         }
-        const item = taskOccurrences(key, key).find((x) => x.id === id);
+        const item = findOccurrence(key, id);
         const choice = await openRepeatDeleteSheet(item ? item.text : '', rep, key);
         if (choice === 'skip') {
           removeTodo(id, key);

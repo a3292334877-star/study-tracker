@@ -35,6 +35,7 @@ public final class ReminderScheduler {
 
     /** 按当前设置重排或取消闹钟。返回下一次触发时间（未开启返回 0）。 */
     public static long apply(Context ctx) {
+        if (ctx == null) return 0;
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return 0;
         SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -45,11 +46,17 @@ public final class ReminderScheduler {
         }
         String t = sp.getString(KEY_TIME, "20:00");
         int h = 20, m = 0;
+        boolean validTime = false;
         try {
             String[] parts = t.split(":");
             h = Integer.parseInt(parts[0].trim());
             m = parts.length > 1 ? Integer.parseInt(parts[1].trim()) : 0;
+            validTime = parts.length == 2 && h >= 0 && h < 24 && m >= 0 && m < 60;
         } catch (Exception ignored) {}
+        if (!validTime) {
+            h = 20;
+            m = 0;
+        }
         Calendar cal = Calendar.getInstance();
         cal.set(Calendar.HOUR_OF_DAY, h);
         cal.set(Calendar.MINUTE, m);

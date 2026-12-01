@@ -129,7 +129,10 @@ export function renderGoals(ctx) {
       ${plan.subjects.length
         ? `<p class="hint">按本周各科目标，还差 ${fmtMinShort(plan.total)}，可拆成未来 ${plan.daysLeft} 天的每日任务。</p>
           <div class="goal-plan-list">
-            ${plan.subjects.map((s) => '<div class="goal-plan-row"><span class="goal-plan-dot" style="background:' + s.color + '">' + s.emoji + '</span><span class="goal-plan-name">' + esc(s.name) + '</span><span class="goal-plan-gap">还差 ' + fmtMinShort(s.remaining) + ' · 每天 ' + fmtMinShort(Math.ceil(s.remaining / plan.daysLeft)) + '</span></div>').join('')}
+            ${plan.subjects.map((s) => {
+              const perDay = plan.daysLeft > 0 ? Math.ceil(s.remaining / plan.daysLeft) : s.remaining;
+              return '<div class="goal-plan-row"><span class="goal-plan-dot" style="background:' + s.color + '">' + s.emoji + '</span><span class="goal-plan-name">' + esc(s.name) + '</span><span class="goal-plan-gap">还差 ' + fmtMinShort(s.remaining) + ' · 每天 ' + fmtMinShort(perDay) + '</span></div>';
+            }).join('')}
           </div>
           <button class="btn primary block mt12" type="button" data-act="goal-plan">生成每日计划</button>`
         : '<p class="hint">本周目标都已达成，或还没有设置科目周目标。</p>'}
@@ -270,10 +273,20 @@ function openGoalPlanSheet(ctx) {
   const plan = goalPlanTasks();
   if (!plan.tasks.length) { toast('当前没有需要补齐的目标'); return; }
   const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-  const groups = plan.dates
-    .map((date, idx) => ({ date, idx, tasks: plan.tasks.filter((t) => t.date === date) }))
-    .filter((g) => g.tasks.length > 0);
-  const total = plan.tasks.reduce((sum, t) => sum + t.minutes, 0);
+  // 一次遍历按日期归桶，避免每个日期再 filter 一遍全部任务
+  const byDate = new Map();
+  let total = 0;
+  plan.tasks.forEach((t) => {
+    const bucket = byDate.get(t.date);
+    if (bucket) { bucket.tasks.push(t); bucket.minutes += t.minutes; }
+    else byDate.set(t.date, { tasks: [t], minutes: t.minutes });
+    total += t.minutes;
+  });
+  const groups = [];
+  plan.dates.forEach((date, idx) => {
+    const bucket = byDate.get(date);
+    if (bucket && bucket.tasks.length) groups.push({ date, idx, tasks: bucket.tasks, minutes: bucket.minutes });
+  });
   openSheet(`
     <h2 class="sheet-title">生成目标计划</h2>
     <p class="sheet-desc">共 ${plan.tasks.length} 个任务 · ${fmtMinShort(total)} · 未来 ${plan.daysLeft} 天，加入后可在「计划」页逐项打勾。</p>
@@ -281,7 +294,7 @@ function openGoalPlanSheet(ctx) {
       ${groups.map((g) => {
         const d = parseKey(g.date);
         const label = (g.idx === 0 ? '今天 · ' : '') + weekdays[d.getDay()] + ' ' + (d.getMonth() + 1) + '/' + d.getDate();
-        return '<div class="goal-plan-day"><div class="goal-plan-day-head">' + label + ' · ' + g.tasks.reduce((s, t) => s + t.minutes, 0) + ' 分钟</div>'
+        return '<div class="goal-plan-day"><div class="goal-plan-day-head">' + label + ' · ' + g.minutes + ' 分钟</div>'
           + g.tasks.map((t) => '<div class="goal-plan-task">' + esc(t.subjectName) + ' · ' + t.minutes + ' 分钟</div>').join('')
           + '</div>';
       }).join('')}

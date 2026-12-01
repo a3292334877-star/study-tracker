@@ -20,9 +20,10 @@ function calHref(year, view, currentYear) {
 export function renderCalendar(ctx) {
   const now = new Date();
   const currentYear = now.getFullYear();
-  const asked = Number(ctx.query.year);
-  const year = Number.isFinite(asked) && asked > 0
-    ? Math.min(currentYear, Math.max(2000, Math.round(asked)))
+  const asked = ctx.query.year;
+  const parsed = asked == null || asked === '' ? NaN : Math.round(Number(asked));
+  const year = Number.isFinite(parsed) && parsed > 0
+    ? Math.min(currentYear, Math.max(2000, parsed))
     : currentYear;
   const view = ctx.query.view === 'goal' ? 'goal' : 'volume';
   const goalMode = view === 'goal';

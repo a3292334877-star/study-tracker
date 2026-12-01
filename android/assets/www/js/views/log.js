@@ -1,9 +1,9 @@
 /* 记录视图：全部学习记录的时间线 + 搜索 / 科目 / 标签筛选
    这是 App 的核心页面 —— 回看「我学过什么」
    v1.4：分页加载（每页 50 条）、科目与标签筛选、关键词高亮 */
-import { querySessions, allTags, groupByDay, getState, getSubject, removeSession, removeSessions, updateSession } from '../store.js';
+import { querySessions, allTags, groupByDay, getState, getSubject, removeSessions, updateSession } from '../store.js';
 import {
-  esc, highlight, fmtMinShort, hhmm, relativeDay, weekdayCN, dateKey, addDays, haptic,
+  esc, fmtMinShort, hhmm, relativeDay, weekdayCN, dateKey, addDays, haptic,
   openSheet, closeSheet, confirmSheet, toast,
 } from '../util.js';
 import { openRecordSheet } from '../sheets.js';
@@ -11,6 +11,28 @@ import { sessionsToCSV, downloadText, csvFilename } from '../csv.js';
 
 const PAGE = 50;        // 每页条数
 const TAG_CHIPS = 10;   // 标签筛选最多展示的个数
+
+/* 搜索高亮：编译好的正则按关键词缓存，同一屏几十条记录共用一份，
+   避免 util.highlight 每条文本都重新 new RegExp（匹配结果与原实现一致） */
+const HL_CACHE_MAX = 8;
+const hlCache = new Map();
+function markText(text, q) {
+  const kw = String(q || '').trim();
+  const safe = esc(text);
+  if (!kw) return safe;
+  let re = hlCache.get(kw);
+  if (re === undefined) {
+    try {
+      re = new RegExp(esc(kw).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+    } catch (_) {
+      re = null;
+    }
+    if (hlCache.size >= HL_CACHE_MAX) hlCache.delete(hlCache.keys().next().value);
+    hlCache.set(kw, re);
+  }
+  if (!re) return safe;
+  return safe.replace(re, (m) => `<mark class="hl">${m}</mark>`);
+}
 
 /* 一条记录卡（首页 / 记录页 / 科目详情共用）
    opts.showDate   显示日期小标签
@@ -20,14 +42,15 @@ const TAG_CHIPS = 10;   // 标签筛选最多展示的个数
 export function recordItem(s, opts = {}) {
   const subject = getSubject(s.subjectId);
   const color = subject?.color || '#4f6df5';
-  const q = opts.q || '';
+  const kw = String(opts.q || '').trim();
+  const text = kw ? (t) => markText(t, kw) : esc;
   const untitled = !s.title;
   const meta = [];
   if (opts.showDate) meta.push(`<span class="rec-tag">${relativeDay(new Date(s.end))}</span>`);
   if (!opts.hideSubject && subject) meta.push(`<span class="rec-tag">${subject.emoji} ${esc(subject.name)}</span>`);
   // 标签小 chip：跟在科目标签后面（记录页才显示，首页 / 统计页保持原样）
   if (opts.showTags && Array.isArray(s.tags)) {
-    s.tags.forEach((t) => meta.push(`<span class="log-tag">#${highlight(t, q)}</span>`));
+    s.tags.forEach((t) => meta.push(`<span class="log-tag">#${text(t)}</span>`));
   }
   meta.push(`<span class="rec-dur">${s.minutes ? fmtMinShort(s.minutes) : '未计时'}</span>`);
   meta.push(`<span>${hhmm(s.start)}</span>`);
@@ -35,16 +58,16 @@ export function recordItem(s, opts = {}) {
   return `<button class="rec" type="button" data-session="${s.id}">
     <div class="rec-ic" style="background:${color}18;color:${color}">${subject?.emoji || '📘'}</div>
     <div class="rec-main">
-      <div class="rec-title"${untitled ? ' style="color:var(--text-3)"' : ''}>${highlight(s.title || '未填写学习内容', q)}</div>
+      <div class="rec-title"${untitled ? ' style="color:var(--text-3)"' : ''}>${text(s.title || '未填写学习内容')}</div>
       <div class="rec-meta">${meta.join('')}</div>
-      ${s.note ? `<div class="rec-note">${highlight(s.note, q)}</div>` : ''}
+      ${s.note ? `<div class="rec-note">${text(s.note)}</div>` : ''}
     </div>
   </button>`;
 }
 
 /* 按天分组的时间线（v1.4：支持高亮与标签 chip；分组节点带 data-day / data-count 便于追加） */
 export function recordTimeline(groups, { showDate = false, showTags = false, q = '' } = {}) {
-  return groups.map((g) => `<section class="tl-day" data-day="${g.key}" data-count="${g.sessions.length}">
+  return groups.map((g) => `<section class="tl-day" data-day="${g.key}" data-count="${g.sessions.length}" data-minutes="${g.minutes || 0}">
     <div class="tl-head">
       <div class="tl-date">${relativeDay(g.date)}<small>${weekdayCN(g.date)} · ${g.sessions.length} 条</small></div>
       <div class="tl-sum">${g.minutes ? fmtMinShort(g.minutes) : ''}</div>
@@ -94,13 +117,15 @@ function readInitialQuery(query) {
 export function renderLog(ctx) {
   let softRefresh = null;   // mount 里注册的局部刷新入口（供 app 在数据变化时调用）
   const state = getState();
-  const initial = querySessions({});
   const totalAll = state.sessions.length;
+  /* 不再为了首屏计数跑一遍 querySessions({})：直接按全量记录求和，
+     省掉一次全表过滤 + 一份全量数组拷贝 */
+  const totalMinAll = totalAll ? state.sessions.reduce((sum, s) => sum + s.minutes, 0) : 0;
   const initialQuery = readInitialQuery(ctx && ctx.query);
 
   /* 筛选 chips 用函数生成：局部刷新时可以按最新数据重建（科目、标签增删后菜谱要跟着变） */
-  function subjectRail() {
-    const list = getState().subjects || [];
+  function subjectRail(subjects = null) {
+    const list = subjects || getState().subjects || [];
     if (!list.length) return '';
     const chips = list.map((s) => `<button class="chip log-chip" type="button" data-act="subject" data-sid="${esc(s.id)}" aria-pressed="false">${s.emoji ? `${s.emoji} ` : ''}${esc(s.name)}${s.archived ? '<span class="log-arch">已归档</span>' : ''}</button>`).join('');
     return `<div class="log-rail" role="group" aria-label="按科目筛选">
@@ -109,8 +134,8 @@ export function renderLog(ctx) {
       </div>`;
   }
 
-  function tagRail() {
-    const tags = allTags().slice(0, TAG_CHIPS);
+  function tagRail(tagList = null) {
+    const tags = (tagList || allTags()).slice(0, TAG_CHIPS);
     if (!tags.length) return '';
     const chips = tags.map((t) => `<button class="chip log-chip" type="button" data-act="tag" data-tag="${esc(t.tag)}" aria-pressed="false">#${esc(t.tag)}<span class="log-num">${t.count}</span></button>`).join('');
     return `<div class="log-rail" role="group" aria-label="按标签筛选">
@@ -138,7 +163,7 @@ export function renderLog(ctx) {
 
     <div class="log-toolbar fade-in">
       <p class="hint log-count" id="log-count" aria-live="polite">
-        ${totalAll ? `共 ${initial.total} 条 · 合计 ${fmtMinShort(initial.totalMin)}` : '还没有记录'}
+        ${totalAll ? `共 ${totalAll} 条 · 合计 ${fmtMinShort(totalMinAll)}` : '还没有记录'}
       </p>
       <div class="log-tools" id="log-tools"${totalAll ? '' : ' hidden'}>
         <button class="chip log-chip" type="button" id="log-batch" aria-pressed="false" aria-label="进入批量管理模式">批量</button>
@@ -167,6 +192,12 @@ export function renderLog(ctx) {
     const countEl = root.querySelector('#log-count');
     const input = root.querySelector('#log-q');
     const clr = root.querySelector('#log-clr');
+    let disposed = false;       // 视图已离开：定时器 / 弹层回调不再操作 DOM
+    const unbinders = [];       // 统一登记监听，离开时移除（#view 节点会被路由复用）
+    function bindEvt(el, type, fn) {
+      el.addEventListener(type, fn);
+      unbinders.push(() => el.removeEventListener(type, fn));
+    }
 
     let range = initialQuery.range;      // 时间范围：all / week / month / custom
     let customFrom = initialQuery.customFrom;    // 自定义范围开始日期（YYYY-MM-DD）
@@ -176,7 +207,10 @@ export function renderLog(ctx) {
     let tag = initialQuery.tag;         // 标签筛选
     // URL 里带过来的科目 / 标签可能已被删除，忽略掉，不显示空结果
     if (subjectId && !(getState().subjects || []).some((s) => s.id === subjectId)) subjectId = null;
-    if (tag && !allTags().some((t) => t.tag === tag)) tag = null;
+    if (tag) {
+      const tags = allTags();
+      if (!tags.some((t) => t.tag === tag)) tag = null;
+    }
     let items = [];         // 已加载的记录（按页追加）
     let total = 0;          // 当前筛选下的总条数（全量口径）
     let totalMin = 0;
@@ -186,6 +220,9 @@ export function renderLog(ctx) {
     const selected = new Set();
     const batchBar = root.querySelector('#batch-bar');
     const batchCount = root.querySelector('#batch-count');
+    const batchBtn = root.querySelector('#log-batch');
+    const batchDel = root.querySelector('#batch-del');
+    const batchSubject = root.querySelector('#batch-subject');
 
     /* 时间范围 → 日期键 */
     function rangeKeys() {
@@ -241,6 +278,30 @@ export function renderLog(ctx) {
       existing.forEach((el) => el.remove());
     }
 
+    /* 追加一页：只处理新到的一页记录，不再把已加载的全部 items 重新分组。
+       新的一页与已加载列表在日期上只可能和最后一个分组重叠，直接往末尾补。 */
+    function appendGroups(added) {
+      if (!added.length) return;
+      const groups = groupByDay(added);
+      const lastOld = body.lastElementChild;
+      groups.forEach((g, i) => {
+        if (i === 0 && lastOld && lastOld.dataset.day === g.key) {
+          const card = lastOld.querySelector('.tl-card');
+          if (card) card.insertAdjacentHTML('beforeend', g.sessions.map((s) => recordItem(s, { showTags: true, q: query })).join(''));
+          const count = Number(lastOld.dataset.count || 0) + g.sessions.length;
+          const minutes = Number(lastOld.dataset.minutes || 0) + (g.minutes || 0);
+          lastOld.dataset.count = String(count);
+          lastOld.dataset.minutes = String(minutes);
+          const small = lastOld.querySelector('.tl-date small');
+          if (small) small.textContent = `${weekdayCN(g.date)} · ${count} 条`;
+          const sum = lastOld.querySelector('.tl-sum');
+          if (sum) sum.textContent = minutes ? fmtMinShort(minutes) : '';
+          return;
+        }
+        body.appendChild(buildSection(g));
+      });
+    }
+
     function renderEmpty() {
       body.innerHTML = isFiltered()
         ? `<div class="empty">
@@ -275,16 +336,22 @@ export function renderLog(ctx) {
 
     /* ---------- 取数并渲染 ---------- */
     function reload({ append = false } = {}) {
+      if (disposed) return;
       const res = querySessions(params(append ? items.length : 0));
       total = res.total;
       totalMin = res.totalMin;
       hasMore = res.hasMore;
       if (append) {
         items = items.concat(res.items);
-      } else {
-        items = res.items;
-        body.innerHTML = '';
+        paintCount();
+        if (!total) { body.innerHTML = ''; renderEmpty(); more.innerHTML = ''; return; }
+        appendGroups(res.items);
+        renderMore();
+        if (selectMode) decorateSelect();
+        return;
       }
+      items = res.items;
+      body.innerHTML = '';
       paintCount();
       if (!total) { renderEmpty(); more.innerHTML = ''; return; }
       renderGroups();
@@ -293,6 +360,7 @@ export function renderLog(ctx) {
     }
 
     function paint() {
+      if (disposed) return;
       clr.hidden = !query;
       reload({ append: false });
     }
@@ -301,12 +369,14 @@ export function renderLog(ctx) {
     function rebuildRails() {
       const filters = root.querySelector('.log-filters');
       if (!filters) return;
-      const tagSet = new Set(allTags().map((t) => t.tag));
+      const subjects = getState().subjects || [];
+      const tags = allTags();          // 一次遍历得到 chips 数据，避免重复 allTags()
+      const tagSet = new Set(tags.map((t) => t.tag));
       if (tag && !tagSet.has(tag)) tag = null;
-      if (subjectId && !(getState().subjects || []).some((s) => s.id === subjectId)) subjectId = null;
+      if (subjectId && !subjects.some((s) => s.id === subjectId)) subjectId = null;
       filters.querySelectorAll('.log-rail').forEach((el) => el.remove());
       const tpl = document.createElement('template');
-      tpl.innerHTML = `${subjectRail()}${tagRail()}`.trim();
+      tpl.innerHTML = `${subjectRail(subjects)}${tagRail(tags)}`.trim();
       Array.from(tpl.content.children).forEach((el) => filters.appendChild(el));
       syncRail('subject');
       syncRail('tag');
@@ -315,6 +385,7 @@ export function renderLog(ctx) {
     /* 数据变了（新增 / 修改 / 删除记录）时的局部刷新：保住筛选条件、搜索词、
        已加载的页数与滚动位置，只把列表内容换新（v1.5 不再整页重建） */
     function softReload() {
+      if (disposed) return;
       rebuildRails();
       const keep = Math.max(PAGE, items.length);
       const res = querySessions(params(0, keep));
@@ -408,6 +479,7 @@ export function renderLog(ctx) {
         [fromEl, toEl].forEach((el) => el.addEventListener('input', clearPreset));
         sheet.querySelector('[data-act="cancel"]').addEventListener('click', closeSheet);
         sheet.querySelector('[data-act="apply"]').addEventListener('click', () => {
+          if (disposed) return;
           const f = fromEl.value;
           const t = toEl.value;
           if (!f || !t) { toast('请选择开始和结束日期'); return; }
@@ -444,14 +516,14 @@ export function renderLog(ctx) {
 
     function syncBatchBar() {
       batchCount.textContent = `已选 ${selected.size} 条`;
-      root.querySelector('#batch-del').disabled = !selected.size;
-      root.querySelector('#batch-subject').disabled = !selected.size;
+      batchDel.disabled = !selected.size;
+      batchSubject.disabled = !selected.size;
     }
 
     function enterSelect() {
       selectMode = true;
       selected.clear();
-      root.querySelector('#log-batch').setAttribute('aria-pressed', 'true');
+      batchBtn.setAttribute('aria-pressed', 'true');
       haptic();
       decorateSelect();
     }
@@ -459,11 +531,12 @@ export function renderLog(ctx) {
     function exitSelect() {
       selectMode = false;
       selected.clear();
-      root.querySelector('#log-batch').setAttribute('aria-pressed', 'false');
+      batchBtn.setAttribute('aria-pressed', 'false');
       decorateSelect();
     }
 
     function openBatchSubject() {
+      if (disposed) return;
       const subjects = getState().subjects || [];
       if (!subjects.length) { toast('还没有科目，先去科目页创建'); return; }
       openSheet(`
@@ -479,6 +552,7 @@ export function renderLog(ctx) {
         <div class="sheet-actions"><button class="btn" type="button" data-act="cancel">取消</button></div>
       `, (sheet) => {
         sheet.querySelectorAll('[data-sid]').forEach((b) => b.addEventListener('click', () => {
+          if (disposed) return;
           const n = selected.size;
           const ids = [...selected];
           exitSelect();
@@ -499,6 +573,7 @@ export function renderLog(ctx) {
         okText: '删除', danger: true,
       });
       if (!ok) return;
+      if (disposed) return;
       const ids = [...selected];
       exitSelect();
       removeSessions(ids);
@@ -507,6 +582,7 @@ export function renderLog(ctx) {
     }
 
     function exportCsv() {
+      if (disposed) return;
       if (!total) { toast('没有可导出的记录'); return; }
       const res = querySessions(params(0, total));
       if (!res.items.length) { toast('没有可导出的记录'); return; }
@@ -524,7 +600,8 @@ export function renderLog(ctx) {
     }
 
     /* ---------- 事件：整页委托，追加的记录无需重新绑定 ---------- */
-    root.addEventListener('click', (e) => {
+    bindEvt(root, 'click', (e) => {
+      if (disposed) return;
       const start = e.target instanceof Element ? e.target : e.target.parentElement;
       if (!start) return;
       const row = start.closest('[data-session]');
@@ -544,11 +621,15 @@ export function renderLog(ctx) {
       if (!act || !root.contains(act)) return;
       const kind = act.dataset.act;
       if (kind === 'subject') {
-        subjectId = act.dataset.sid || null;
+        const next = act.dataset.sid || null;
+        if (next === subjectId) return;
+        subjectId = next;
         syncRail('subject');
         paint();
       } else if (kind === 'tag') {
-        tag = act.dataset.tag || null;
+        const next = act.dataset.tag || null;
+        if (next === tag) return;
+        tag = next;
         syncRail('tag');
         paint();
       } else if (kind === 'log-clear') {
@@ -556,18 +637,26 @@ export function renderLog(ctx) {
       }
     });
 
-    input.addEventListener('input', () => {
+    bindEvt(input, 'input', () => {
       clearTimeout(timer);
-      timer = setTimeout(() => { query = input.value.trim(); paint(); }, 130);
+      timer = setTimeout(() => {
+        timer = 0;
+        if (disposed) return;
+        const next = input.value.trim();
+        if (next === query) return;
+        query = next;
+        paint();
+      }, 130);
     });
-    clr.addEventListener('click', () => {
+    bindEvt(clr, 'click', () => {
+      if (!query && !input.value) return;
       input.value = '';
       query = '';
       paint();
       input.focus();
     });
     root.querySelectorAll('[data-filter]').forEach((b) => {
-      b.addEventListener('click', () => {
+      bindEvt(b, 'click', () => {
         if (b.dataset.filter === 'custom') { openCustomRange(); return; }
         if (range === b.dataset.filter) return;
         range = b.dataset.filter;
@@ -575,28 +664,38 @@ export function renderLog(ctx) {
         paint();
       });
     });
-    root.querySelector('#log-add').addEventListener('click', () => {
+    bindEvt(root.querySelector('#log-add'), 'click', () => {
       haptic();
       openRecordSheet({ onChange: () => ctx.refresh() });
     });
     // v1.7 批量管理 + CSV
-    root.querySelector('#log-batch').addEventListener('click', () => {
+    bindEvt(batchBtn, 'click', () => {
+      if (disposed) return;
       if (selectMode) exitSelect(); else enterSelect();
     });
-    root.querySelector('#log-csv').addEventListener('click', exportCsv);
-    root.querySelector('#batch-all').addEventListener('click', () => {
+    bindEvt(root.querySelector('#log-csv'), 'click', exportCsv);
+    bindEvt(root.querySelector('#batch-all'), 'click', () => {
+      if (disposed) return;
       querySessions(params(0, total)).items.forEach((s) => selected.add(s.id));
       decorateSelect();
     });
-    root.querySelector('#batch-done').addEventListener('click', exitSelect);
-    root.querySelector('#batch-del').addEventListener('click', batchDelete);
-    root.querySelector('#batch-subject').addEventListener('click', openBatchSubject);
+    bindEvt(root.querySelector('#batch-done'), 'click', exitSelect);
+    bindEvt(batchDel, 'click', batchDelete);
+    bindEvt(batchSubject, 'click', openBatchSubject);
 
     syncRange();
     syncRail('subject');
     syncRail('tag');
     paint();
-    ctx.onLeave(() => { softRefresh = null; clearTimeout(timer); });
+    ctx.onLeave(() => {
+      disposed = true;
+      softRefresh = null;
+      clearTimeout(timer);
+      timer = 0;
+      unbinders.forEach((fn) => { try { fn(); } catch (_) {} });
+      unbinders.length = 0;
+      selected.clear();
+    });
   }
 
   return {

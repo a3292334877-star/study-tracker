@@ -23,6 +23,7 @@ export function renderHome(ctx) {
   const now = new Date();
   const todayKey = dateKey(now);
   const todayMin = minutesOfDay(todayKey);
+  const todayFmt = fmtMin(todayMin);
   const goal = Math.max(30, Number(state.settings.dailyGoalMin) || 120);
   const pct = Math.min(100, Math.round((todayMin / goal) * 100));
   const sessions = sessionsOfDay(todayKey);
@@ -41,10 +42,26 @@ export function renderHome(ctx) {
 
   const sub = `${weekdayCN(now)} · ${monthDayCN(now)}`;
 
+  const todoRows = todos.map((t) => {
+    const meta = todoMeta(t);
+    return `
+      <div class="row" data-todo="${t.id}" data-date="${t.occurrence || todayKey}" data-repeat="${t.repeat || 'none'}">
+        <button class="row-ic" type="button" data-act="toggle-todo" style="background:${t.done ? 'var(--primary-soft)' : 'var(--surface-2)'};color:${t.done ? 'var(--primary)' : 'var(--text-3)'}">
+          ${t.done ? '✓' : '○'}
+        </button>
+        <div class="row-main">
+          <div class="row-title" style="${t.done ? 'color:var(--text-3);text-decoration:line-through' : ''}">${esc(t.text)}</div>
+          ${meta ? `<div class="row-sub">${meta}</div>` : ''}
+        </div>
+        <button class="row-chev task-record" type="button" data-act="record-todo" aria-label="记一笔" title="记一笔">✎</button>
+        <button class="row-chev" type="button" data-act="del-todo" aria-label="删除">✕</button>
+      </div>`;
+  }).join('');
+
   const html = `
     <section class="hero fade-in">
       <div class="hero-label">今日学习</div>
-      <div class="hero-value"><b>${fmtMin(todayMin).value}</b><span>${fmtMin(todayMin).unit}</span></div>
+      <div class="hero-value"><b>${todayFmt.value}</b><span>${todayFmt.unit}</span></div>
       <div class="hero-sub">${sessions.length ? `${sessions.length} 条记录` : '今天还没有记录'} · 目标 ${fmtMinShort(goal)}${left > 0 ? ` · 还差 ${fmtMinShort(left)}` : ' · 已达成'}</div>
       <div class="hero-bar"><i style="width:${pct}%"></i></div>
       <div class="hero-foot">
@@ -118,39 +135,33 @@ export function renderHome(ctx) {
         </span>
       </div>
       <div class="list" id="todo-list">
-        ${todos.length ? todos.map((t) => `
-          <div class="row" data-todo="${t.id}" data-date="${t.occurrence || todayKey}" data-repeat="${t.repeat || 'none'}">
-            <button class="row-ic" type="button" data-act="toggle-todo" style="background:${t.done ? 'var(--primary-soft)' : 'var(--surface-2)'};color:${t.done ? 'var(--primary)' : 'var(--text-3)'}">
-              ${t.done ? '✓' : '○'}
-            </button>
-            <div class="row-main">
-              <div class="row-title" style="${t.done ? 'color:var(--text-3);text-decoration:line-through' : ''}">${esc(t.text)}</div>
-              ${todoMeta(t) ? `<div class="row-sub">${todoMeta(t)}</div>` : ''}
-            </div>
-            <button class="row-chev task-record" type="button" data-act="record-todo" aria-label="记一笔" title="记一笔">✎</button>
-            <button class="row-chev" type="button" data-act="del-todo" aria-label="删除">✕</button>
-          </div>`).join('') : `
+        ${todos.length ? todoRows : `
           <div class="empty" style="padding:18px 0"><p>还没有任务，添加一件今天要做的事吧</p></div>`}
       </div>
     </section>
   `;
 
+  let removeRootListener = null;
+
   function mount(root) {
-    root.querySelectorAll('[data-add-record]').forEach((el) => {
-      el.addEventListener('click', () => {
+    const handler = async (event) => {
+      if (event.target.closest('[data-add-record]')) {
         haptic();
         openRecordSheet({ onChange: () => ctx.refresh() });
-      });
-    });
-    const memBtn = root.querySelector('[data-go-memory]');
-    if (memBtn) memBtn.addEventListener('click', () => { haptic(); ctx.go('#/memory'); });
-    const goalBtn = root.querySelector('[data-go-goals]');
-    if (goalBtn) goalBtn.addEventListener('click', () => { haptic(); ctx.go('#/goals'); });
-    const todosEntry = root.querySelector('[data-go-todos]');
-    if (todosEntry) todosEntry.addEventListener('click', () => { haptic(); ctx.go('#/todos'); });
-    root.querySelectorAll('[data-act="record-todo"]').forEach((el) => {
-      el.addEventListener('click', () => {
-        const row = el.closest('[data-todo]');
+        return;
+      }
+      const entry = event.target.closest('[data-go-memory],[data-go-goals],[data-go-todos]');
+      if (entry) {
+        haptic();
+        if (entry.hasAttribute('data-go-memory')) ctx.go('#/memory');
+        else if (entry.hasAttribute('data-go-goals')) ctx.go('#/goals');
+        else ctx.go('#/todos');
+        return;
+      }
+      const recordBtn = event.target.closest('[data-act="record-todo"]');
+      if (recordBtn) {
+        const row = recordBtn.closest('[data-todo]');
+        if (!row) return;
         const key = row.dataset.date;
         const id = row.dataset.todo;
         const item = todosOfDay(key).find((x) => x.id === id);
@@ -164,38 +175,45 @@ export function renderHome(ctx) {
             toast('已记一笔 · 任务完成 ✓');
           },
         });
-      });
-    });
-    root.querySelectorAll('[data-act="toggle-todo"]').forEach((el) => {
-      el.addEventListener('click', () => {
+        return;
+      }
+      const toggleBtn = event.target.closest('[data-act="toggle-todo"]');
+      if (toggleBtn) {
+        const row = toggleBtn.closest('[data-todo]');
+        if (!row) return;
         haptic();
-        const row = el.closest('[data-todo]');
         toggleTodo(row.dataset.todo, row.dataset.date);
         ctx.refresh();
-      });
-    });
-    root.querySelectorAll('[data-act="del-todo"]').forEach((el) => {
-      el.addEventListener('click', () => {
-        const row = el.closest('[data-todo]');
+        return;
+      }
+      const delBtn = event.target.closest('[data-act="del-todo"]');
+      if (delBtn) {
+        const row = delBtn.closest('[data-todo]');
+        if (!row) return;
         removeTodo(row.dataset.todo, row.dataset.date);
         ctx.refresh();
-      });
-    });
-    const planBtn = root.querySelector('[data-act="plan"]');
-    if (planBtn) planBtn.addEventListener('click', () => ctx.go('#/plan'));
-    const addBtn = root.querySelector('[data-act="add-todo"]');
-    if (addBtn) {
-      addBtn.addEventListener('click', async () => {
+        return;
+      }
+      if (event.target.closest('[data-act="plan"]')) { ctx.go('#/plan'); return; }
+      if (event.target.closest('[data-act="add-todo"]')) {
         const text = await promptSheet({
           title: '添加任务', desc: '今天想完成什么？', placeholder: '例如：数学第三章习题', maxlength: 40,
         });
         if (text) { addTodo(text, todayKey); ctx.refresh(); toast('任务已添加'); }
-      });
-    }
-    root.querySelectorAll('[data-session]').forEach((row) => {
-      row.addEventListener('click', () => openRecordSheet({ id: row.dataset.session, onChange: () => ctx.refresh() }));
-    });
+        return;
+      }
+      const sessionRow = event.target.closest('[data-session]');
+      if (sessionRow) openRecordSheet({ id: sessionRow.dataset.session, onChange: () => ctx.refresh() });
+    };
+    root.addEventListener('click', handler);
+    removeRootListener = () => root.removeEventListener('click', handler);
   }
 
-  return { title: '今日', sub, html, mount };
+  return {
+    title: '今日',
+    sub,
+    html,
+    mount,
+    cleanup: () => { if (removeRootListener) { removeRootListener(); removeRootListener = null; } },
+  };
 }

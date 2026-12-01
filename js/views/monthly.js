@@ -1,7 +1,7 @@
 /* 月度报告（v1.26）：把一个月的学习叠成一份总结 + 可保存的月报海报 */
 import { monthSummary, dateKey, parseKey } from '../store.js';
 import { esc, fmtMin, fmtMinShort, monthDayCN, openSheet, closeSheet, toast, haptic } from '../util.js';
-import { openRecordSheet, openDaySheet } from '../sheets.js';
+import { openDaySheet } from '../sheets.js';
 import { drawMonthPoster } from '../report.js';
 
 const WEEK_CN = ['日', '一', '二', '三', '四', '五', '六'];
@@ -54,8 +54,8 @@ export function renderMonthly(ctx) {
   if (year === currentYear) month = Math.min(month, currentMonth);
   const d = monthSummary(year, month);
   const total = fmtMin(d.totalMin);
-  const maxSubject = Math.max(1, ...d.subjects.map((s) => s.min));
-  const maxTag = Math.max(1, ...d.tags.map((t) => t.count));
+  const maxSubject = d.subjects.reduce((max, s) => Math.max(max, s.min), 1);
+  const maxTag = d.tags.reduce((max, t) => Math.max(max, t.count), 1);
   const prevDisabled = year <= 2000;
   const nextDisabled = year >= currentYear && month >= currentMonth;
   const todayKey = dateKey(now);
@@ -160,9 +160,13 @@ export function renderMonthly(ctx) {
     root.querySelectorAll('[data-month-step]').forEach((b) => {
       b.addEventListener('click', () => goMonth(Number(b.dataset.monthStep)));
     });
-    root.querySelectorAll('[data-day]').forEach((b) => {
-      b.addEventListener('click', () => openDaySheet(b.dataset.day, () => ctx.refresh()));
-    });
+    const monthGrid = root.querySelector('#month-grid');
+    if (monthGrid) {
+      monthGrid.addEventListener('click', (event) => {
+        const dayBtn = event.target.closest('[data-day]');
+        if (dayBtn) openDaySheet(dayBtn.dataset.day, () => ctx.refresh());
+      });
+    }
     const posterBtn = root.querySelector('[data-act="month-poster"]');
     if (posterBtn) posterBtn.addEventListener('click', openPoster);
     const textBtn = root.querySelector('[data-act="month-text"]');

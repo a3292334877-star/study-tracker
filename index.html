@@ -4,9 +4,12 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="theme-color" content="#4f6df5" />
+<meta name="color-scheme" content="light dark" />
 <meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+<meta name="apple-mobile-web-app-title" content="学习记录" />
+<meta name="format-detection" content="telephone=no" />
 <meta name="description" content="记下每天学了什么，看见自己的积累。" />
 <title>学习记录</title>
 <link rel="manifest" href="manifest.webmanifest" />
@@ -30,10 +33,10 @@
 </head>
 <body>
 <div class="app">
-  <div class="storage-warn" id="storage-warn" hidden role="alert">
+  <div class="storage-warn" id="storage-warn" hidden role="alert" aria-live="assertive" aria-atomic="true">
     <span class="storage-warn-text">存储空间已用满，最近的修改没能保存。</span>
     <a class="storage-warn-link" href="#/me">去导出备份</a>
-    <button class="storage-warn-x" type="button" data-close aria-label="关闭提示">
+    <button class="storage-warn-x" type="button" data-close title="关闭提示" aria-label="关闭提示">
       <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6 6 18"/></svg>
     </button>
   </div>
@@ -43,12 +46,12 @@
       <h1 class="topbar-title" id="page-title">今日</h1>
       <p class="topbar-sub" id="page-sub"></p>
     </div>
-    <button class="icon-btn" id="theme-btn" type="button" aria-label="切换主题">
+    <button class="icon-btn" id="theme-btn" type="button" aria-label="切换主题" title="切换主题">
       <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.5 6.5 0 0 0 9.8 9.8Z"/></svg>
     </button>
   </header>
 
-  <main class="view" id="view"></main>
+  <main class="view" id="view" role="main" tabindex="-1" aria-label="主要内容"></main>
 
   <nav class="tabbar" id="tabbar" aria-label="主导航">
     <a class="tab" href="#/home" data-route="home">
@@ -76,10 +79,16 @@
   </nav>
 </div>
 
-<div class="sheet-backdrop" id="sheet-backdrop" hidden></div>
+<div class="sheet-backdrop" id="sheet-backdrop" hidden aria-hidden="true"></div>
 <div class="sheet" id="sheet" hidden role="dialog" aria-modal="true"></div>
 <div class="toast" id="toast" hidden role="status" aria-live="polite" aria-atomic="true"></div>
-<div class="sr-only" id="sr-status" role="status" aria-live="polite"></div>
+<div class="sr-only" id="sr-status" role="status" aria-live="polite" aria-atomic="true"></div>
+
+<noscript>
+  <div class="storage-warn" role="alert">
+    <span class="storage-warn-text">学习记录需要开启 JavaScript 才能运行，请在浏览器设置中允许后刷新。</span>
+  </div>
+</noscript>
 
 <script type="module" src="js/app.js"></script>
 </body>

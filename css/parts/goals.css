@@ -6,7 +6,7 @@
 .goal-card:active{transform:scale(.99)}
 .goal-card-top{display:flex;align-items:center;gap:7px}
 .goal-emoji{font-size:16px;line-height:1}
-.goal-card-title{flex:1;font-size:13px;font-weight:700;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.goal-card-title{flex:1;min-width:0;font-size:13px;font-weight:700;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .goal-card-pct{font-size:17px;font-weight:800;letter-spacing:-.4px;color:var(--primary)}
 .goal-card-sub{font-size:14px;font-weight:700;letter-spacing:-.2px}
 .goal-card-note{font-size:11.5px;font-weight:500;color:var(--text-3);line-height:1.45}
