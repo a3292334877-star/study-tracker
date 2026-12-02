@@ -75,7 +75,7 @@
 .batch-bar{
   position:fixed;left:12px;right:12px;
   bottom:calc(64px + env(safe-area-inset-bottom));
-  display:flex;align-items:center;gap:8px;padding:10px 12px;
+  display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px;
   background:var(--surface);border:1px solid var(--line);border-radius:16px;
   box-shadow:0 12px 30px -12px rgba(15,23,42,.28);
   z-index:40;
@@ -85,12 +85,14 @@
    所以必须显式补一条，否则一进记录页就常驻悬浮，挡住底部记录与导航。
    现已由 styles.css 的 [hidden]{display:none !important} 全局兜底。 */
 .batch-bar[hidden]{display:none}
-.batch-count{flex:1;text-align:center;font-size:12.5px;font-weight:600;color:var(--text-2);min-width:0}
+.batch-bar .log-chip{padding-left:12px;padding-right:12px;white-space:nowrap}
+.batch-count{flex:1 1 64px;text-align:center;font-size:12.5px;font-weight:600;color:var(--text-2);min-width:0}
 .batch-danger{color:var(--danger)}
 .batch-danger:disabled{color:var(--text-3)}
 
 /* 批量改科目的弹层列表 */
 .batch-subjects{display:flex;flex-direction:column;max-height:46vh;overflow-y:auto;margin:0 -4px}
+.batch-tag-options{margin-bottom:16px}
 /* ---------- v1.36 自定义时间范围弹层 ---------- */
 .range-quick{margin-bottom:16px}
 .range-fields{display:grid;grid-template-columns:1fr 1fr;gap:10px}

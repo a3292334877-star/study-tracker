@@ -115,8 +115,10 @@ function softRefresh() {
 
 function render({ keepScroll = false } = {}) {
   const { name, query } = parseHash();
-  const scrollY = keepScroll ? window.scrollY : 0;
   const routeChanged = name !== currentRoute;
+  // 路由切换时回到顶部；仅查询参数变化（同一路由）或数据软刷新时保留滚动位置
+  const preserveScroll = keepScroll || !routeChanged;
+  const scrollY = preserveScroll ? window.scrollY : 0;
   runCleanup();
   currentPage = null;
   const registered = [];
@@ -158,12 +160,16 @@ function render({ keepScroll = false } = {}) {
       if (active) tab.setAttribute('aria-current', 'page');
       else tab.removeAttribute('aria-current');
     });
-    document.title = `${page.title} · 学习记录`;
+    document.title = page.title ? `${page.title} · 学习记录` : '学习记录';
     // 无障碍：路由切换时给读屏播报页面名
     const srStatus = document.getElementById('sr-status');
     if (srStatus) srStatus.textContent = `${page.title}${page.sub ? `，${page.sub}` : ''}`;
-    if (keepScroll) window.scrollTo({ top: scrollY, behavior: 'auto' });
-    else window.scrollTo({ top: 0, behavior: 'auto' });
+    if (preserveScroll) {
+      window.scrollTo({ top: scrollY, behavior: 'auto' });
+    } else {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      if (view.scrollTop) view.scrollTop = 0;
+    }
 
     if (routeChanged && !isSheetOpen()) {
       const active = document.activeElement;
@@ -236,10 +242,36 @@ function boot() {
     openRecordSheet({ onChange: () => render() });
   });
 
+  // 底部导航无障碍：焦点在标签栏内时，左右方向键在标签之间移动
+  tabbar.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const tabs = Array.from(tabbar.querySelectorAll('a.tab, button.tab'))
+      .filter((el) => !el.disabled && el.getClientRects().length > 0);
+    if (tabs.length < 2) return;
+    const index = tabs.indexOf(document.activeElement);
+    if (index < 0) return;
+    e.preventDefault();
+    const delta = e.key === 'ArrowRight' ? 1 : -1;
+    tabs[(index + delta + tabs.length) % tabs.length].focus();
+  });
+
   // 点击遮罩关闭弹层
   document.getElementById('sheet-backdrop').addEventListener('click', closeSheet);
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && isSheetOpen()) closeSheet();
+  });
+  // 待办编辑弹层（视图内联实现）也支持 Ctrl/Cmd + Enter 保存；
+  // 记录弹层自带同样的快捷键，这里只兜底带 #todo-edit-text 的表单。
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || (e.key !== 'Enter' && e.key !== 'NumpadEnter')) return;
+    if (!isSheetOpen()) return;
+    const sheet = document.getElementById('sheet');
+    if (!sheet || !sheet.querySelector('#todo-edit-text')) return;
+    if (!sheet.contains(document.activeElement)) return;
+    const yes = sheet.querySelector('[data-act="yes"]');
+    if (!yes || yes.disabled) return;
+    e.preventDefault();
+    yes.click();
   });
   document.addEventListener('focusin', (e) => {
     if (!isSheetOpen() || document.getElementById('sheet').contains(e.target)) return;

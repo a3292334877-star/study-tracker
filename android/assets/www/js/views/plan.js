@@ -88,9 +88,11 @@ export function openAddTask(key) {
       bindChipGroup(sheet, '[data-repeat]', (btn) => { repeat = btn.dataset.repeat; });
       bindChipGroup(sheet, '[data-min]', (btn) => { minutes = Number(btn.dataset.min) || 0; });
       sheet.querySelector('[data-act="no"]').addEventListener('click', () => finish(null));
-      sheet.querySelector('[data-act="yes"]').addEventListener('click', () => {
+      const yesBtn = sheet.querySelector('[data-act="yes"]');
+      yesBtn.addEventListener('click', () => {
         const text = input.value.trim();
         if (!text) { input.focus(); return; }
+        yesBtn.disabled = true;   // 防止连点重复提交
         finish({ text, repeat, subjectId, minutes });
       });
       input.addEventListener('keydown', (e) => {
@@ -140,6 +142,7 @@ async function openSavePlanTemplateSheet(wk) {
 function openPlanTemplatesSheet(wk, after) {
   const list = getPlanTemplates();
   if (!list.length) { toast('还没有计划模板'); return; }
+  let busy = false;   // 套用 / 删除进行中，连点不重复执行
   const rows = list.map((t) => {
     const days = new Set(t.tasks.map((x) => x.dayOffset)).size;
     return '<div class="plan-tpl-row" data-tpl="' + t.id + '">'
@@ -161,12 +164,16 @@ function openPlanTemplatesSheet(wk, after) {
         const id = row.dataset.tpl;
         const tpl = list.find((x) => x.id === id);
         row.querySelector('[data-act="apply"]').addEventListener('click', () => {
+          if (busy) return;
+          busy = true;
           const added = applyPlanTemplate(id, wk.startKey);
           closeSheet();
           toast(added ? `已套用 ${added} 项任务` : '这一周已有相同任务');
           if (after) after();
         });
         row.querySelector('[data-act="del"]').addEventListener('click', async () => {
+          if (busy) return;
+          busy = true;
           const ok = await confirmSheet({
             title: '删除计划模板',
             desc: `「${tpl ? tpl.name : ''}」删除后不能恢复。`,
@@ -174,6 +181,7 @@ function openPlanTemplatesSheet(wk, after) {
             danger: true,
           });
           if (ok) { removePlanTemplate(id); toast('模板已删除'); }
+          busy = false;
           openPlanTemplatesSheet(wk, after);
         });
       });
@@ -186,7 +194,7 @@ function planTaskHtml(t, dayKey, todayKey) {
   const subj = t.subjectId ? getSubject(t.subjectId) : null;
   const repeat = repeatLabel(t.repeat);
   return `<div class="plan-task${t.done ? ' done' : ''}" data-plan-task="${t.id}" data-plan-date="${dayKey}" data-repeat="${normRepeat(t.repeat)}">
-    <button class="plan-check" type="button" data-act="toggle-plan" aria-label="${t.done ? '标记未完成' : '标记完成'}">${t.done ? '✓' : '○'}</button>
+    <button class="plan-check" type="button" data-act="toggle-plan" aria-pressed="${t.done ? 'true' : 'false'}" aria-label="${t.done ? '标记未完成' : '标记完成'}">${t.done ? '✓' : '○'}</button>
     <div class="plan-text">
       <span class="plan-title">${esc(t.text)}</span>
       ${subj ? `<span class="plan-subject"><i style="background:${subj.color || 'var(--primary)'}"></i>${subj.emoji || '📘'} ${esc(subj.name)}</span>` : ''}
@@ -211,6 +219,8 @@ export function renderPlan(ctx) {
   const thisWeek = wk.startKey === planWeek(todayKey).startKey;
   const rangeText = `${monthDayCN(startDate)} – ${monthDayCN(parseKey(wk.endKey))}`;
   const planTemplates = getPlanTemplates();
+  let disposed = false;      // 视图已离开：晚到的弹层 / 异步回调不再写数据
+  let adding = false;        // 连点「+ 添加任务」只开一个弹层
 
   const html = `
     <section class="hero fade-in">
@@ -255,6 +265,7 @@ export function renderPlan(ctx) {
 
   function mount(root) {
     const onClick = async (e) => {
+      if (disposed) return;
       const target = e.target instanceof Element ? e.target : null;
       if (!target) return;
 
@@ -267,12 +278,21 @@ export function renderPlan(ctx) {
 
       const addBtn = target.closest('[data-add-day]');
       if (addBtn) {
+        if (adding) return;
+        adding = true;
         const key = addBtn.dataset.addDay;
-        const result = await openAddTask(key);
-        if (result) {
-          const created = addTodo(result.text, key, result.repeat, result.subjectId);
-          if (created && result.minutes) setTodoMinutes(created.id, result.minutes);
-          toast(result.repeat === 'none' ? '任务已添加' : `任务已添加 · ${repeatLabel(result.repeat)}重复`);
+        try {
+          const result = await openAddTask(key);
+          if (disposed) return;               // 弹层等回来的时候页面已经切走
+          const text = result ? String(result.text || '').trim() : '';
+          if (result && text) {
+            const created = addTodo(text, key, result.repeat, result.subjectId);
+            if (created && result.minutes) setTodoMinutes(created.id, result.minutes);
+            if (created) toast(result.repeat === 'none' ? '任务已添加' : `任务已添加 · ${repeatLabel(result.repeat)}重复`);
+            else toast('任务没加上，内容不能为空');
+          }
+        } finally {
+          adding = false;
         }
         return;
       }
@@ -288,6 +308,7 @@ export function renderPlan(ctx) {
       }
       if (act === 'tpl-save') {
         const tpl = await openSavePlanTemplateSheet(wk);
+        if (disposed) return;
         if (tpl) { toast(`已保存模板「${tpl.name}」`); ctx.refresh(); }
         return;
       }
@@ -309,6 +330,7 @@ export function renderPlan(ctx) {
         openRecordSheet({
           initial: { title: item.text, subjectId: item.subjectId || undefined, dateKey: key },
           onChange: () => {
+            if (disposed) return;
             setTodoDone(id, key, true);
             ctx.refresh();
             toast('已记一笔 · 任务完成 ✓');
@@ -323,6 +345,7 @@ export function renderPlan(ctx) {
         }
         const item = todosOfDay(key).find((x) => x.id === id);
         const action = await openRepeatDeleteSheet(item ? item.text : '', task.dataset.repeat, key);
+        if (disposed) return;
         if (action === 'skip') {
           removeTodo(id, key);
           toast('已跳过这一天');
@@ -333,7 +356,11 @@ export function renderPlan(ctx) {
       }
     };
     root.addEventListener('click', onClick);
-    ctx.onLeave(() => root.removeEventListener('click', onClick));
+    ctx.onLeave(() => {
+      disposed = true;
+      adding = false;
+      root.removeEventListener('click', onClick);
+    });
   }
 
   return { title: '学习计划', sub: '把这一周安排好', html, mount };

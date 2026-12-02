@@ -1,6 +1,6 @@
 /* 笔记回顾（v1.21）：把写过心得的记录按间隔重复出现 */
 import {
-  reviewNoteList, reviewStats, markReviewed, getSubject,
+  reviewNoteList, reviewStats, markReviewed, snoozeReview, getSession, getSubject,
 } from '../store.js';
 import {
   esc, haptic, toast, monthDayCN, weekdayCN,
@@ -56,7 +56,11 @@ function reviewCard(item, now, metaFor) {
     <p class="memory-note">${noteHtml(session.note)}</p>
     <div class="memory-actions">
       <span class="memory-due">${dueLabel(info, now)}</span>
-      <button class="btn primary memory-mark" type="button" data-mark="${session.id}">想起来了，下次再见</button>
+      <div class="memory-action-buttons">
+        <button class="btn primary memory-mark" type="button" data-mark="${session.id}">想起来了，下次再见</button>
+        <button class="btn" type="button" data-snooze="${session.id}">明天再看</button>
+        <button class="btn" type="button" data-edit-note="${session.id}">编辑心得</button>
+      </div>
     </div>
   </article>`;
 }
@@ -115,6 +119,9 @@ export function renderMemory(ctx) {
               <span class="memory-status${info.due ? ' is-due' : ''}">${dueLabel(info, now)}</span>
             </summary>
             <div class="memory-item-note">${noteHtml(session.note)}</div>
+            <div class="memory-item-actions">
+              <button class="chip chip-sm" type="button" data-edit-note="${session.id}">编辑心得</button>
+            </div>
           </details>`;
         }).join('')}
       </div>` : `<div class="card"><div class="empty" style="padding:22px 18px"><p>还没有写过心得的记录</p></div></div>`}
@@ -122,6 +129,7 @@ export function renderMemory(ctx) {
   `;
 
   function mount(root) {
+    let disposed = false;
     const onClick = (e) => {
       const markEl = e.target.closest('[data-mark]');
       if (markEl) {
@@ -133,6 +141,26 @@ export function renderMemory(ctx) {
         ctx.refresh();
         return;
       }
+      const snoozeEl = e.target.closest('[data-snooze]');
+      if (snoozeEl) {
+        snoozeReview(snoozeEl.dataset.snooze, 1);
+        haptic();
+        toast('已推迟到明天回顾');
+        ctx.refresh();
+        return;
+      }
+      const editNoteEl = e.target.closest('[data-edit-note]');
+      if (editNoteEl) {
+        const session = getSession(editNoteEl.dataset.editNote);
+        if (session) {
+          openRecordSheet(session, {
+            onSaved: () => {
+              if (!disposed) ctx.refresh();
+            },
+          });
+        }
+        return;
+      }
       const addEl = e.target.closest('[data-add-record]');
       if (addEl) {
         haptic();
@@ -140,7 +168,10 @@ export function renderMemory(ctx) {
       }
     };
     root.addEventListener('click', onClick);
-    ctx.onLeave(() => root.removeEventListener('click', onClick));
+    ctx.onLeave(() => {
+      disposed = true;
+      root.removeEventListener('click', onClick);
+    });
   }
 
   return { title: '笔记回顾', sub: '间隔复习，把学过的记住', html, mount };

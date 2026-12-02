@@ -46,7 +46,7 @@ export function renderHome(ctx) {
     const meta = todoMeta(t);
     return `
       <div class="row" data-todo="${t.id}" data-date="${t.occurrence || todayKey}" data-repeat="${t.repeat || 'none'}">
-        <button class="row-ic" type="button" data-act="toggle-todo" style="background:${t.done ? 'var(--primary-soft)' : 'var(--surface-2)'};color:${t.done ? 'var(--primary)' : 'var(--text-3)'}">
+        <button class="row-ic" type="button" data-act="toggle-todo" aria-label="${t.done ? '标记未完成' : '标记完成'}" style="background:${t.done ? 'var(--primary-soft)' : 'var(--surface-2)'};color:${t.done ? 'var(--primary)' : 'var(--text-3)'}">
           ${t.done ? '✓' : '○'}
         </button>
         <div class="row-main">
@@ -142,10 +142,14 @@ export function renderHome(ctx) {
   `;
 
   let removeRootListener = null;
+  let disposed = false;      // 视图已离开：晚到的弹层 / 异步回调不再碰数据与 DOM
+  let adding = false;        // 连点「+ 添加」只开一个弹层，避免重复提交
 
   function mount(root) {
     const handler = async (event) => {
+      if (disposed) return;
       if (event.target.closest('[data-add-record]')) {
+        if (adding) return;  // 「记一笔」弹层重复点开时忽略连点
         haptic();
         openRecordSheet({ onChange: () => ctx.refresh() });
         return;
@@ -170,6 +174,7 @@ export function renderHome(ctx) {
         openRecordSheet({
           initial: { title: item.text, subjectId: item.subjectId || undefined, dateKey: key },
           onChange: () => {
+            if (disposed) return;
             setTodoDone(id, key, true);
             ctx.refresh();
             toast('已记一笔 · 任务完成 ✓');
@@ -196,10 +201,21 @@ export function renderHome(ctx) {
       }
       if (event.target.closest('[data-act="plan"]')) { ctx.go('#/plan'); return; }
       if (event.target.closest('[data-act="add-todo"]')) {
-        const text = await promptSheet({
-          title: '添加任务', desc: '今天想完成什么？', placeholder: '例如：数学第三章习题', maxlength: 40,
-        });
-        if (text) { addTodo(text, todayKey); ctx.refresh(); toast('任务已添加'); }
+        if (adding) return;
+        adding = true;
+        try {
+          const text = await promptSheet({
+            title: '添加任务', desc: '今天想完成什么？', placeholder: '例如：数学第三章习题', maxlength: 40,
+          });
+          if (disposed) return;               // 弹层等回来的时候页面已经切走
+          const trimmed = text ? String(text).trim() : '';
+          if (!trimmed) return;               // 纯空白内容不建任务
+          const created = addTodo(trimmed, todayKey);
+          if (created) { ctx.refresh(); toast('任务已添加'); }
+          else toast('任务没加上，内容不能为空');
+        } finally {
+          adding = false;
+        }
         return;
       }
       const sessionRow = event.target.closest('[data-session]');
@@ -214,6 +230,10 @@ export function renderHome(ctx) {
     sub,
     html,
     mount,
-    cleanup: () => { if (removeRootListener) { removeRootListener(); removeRootListener = null; } },
+    cleanup: () => {
+      disposed = true;
+      adding = false;
+      if (removeRootListener) { removeRootListener(); removeRootListener = null; }
+    },
   };
 }

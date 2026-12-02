@@ -15,6 +15,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
 const files = [];
 const lintOnlyFiles = new Set(['_lint-imports.mjs', 'run-all.mjs', 'server.mjs', 'check-fast.mjs']);
+const flags = new Set(process.argv.slice(2));
+const runUnit = !flags.has('--no-unit') && (flags.has('--unit') || fs.existsSync(path.join(HERE, 'unit')));
 function walk(dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (['.git', 'node_modules', '_shots'].includes(entry.name)) continue;
@@ -29,6 +31,30 @@ function walk(dir) {
   }
 }
 walk(ROOT);
+
+const cssFiles = [
+  ...fs.existsSync(path.join(ROOT, 'css')) ? fs.readdirSync(path.join(ROOT, 'css'), { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith('.css')).map((entry) => path.join(ROOT, 'css', entry.name)) : [],
+  ...fs.existsSync(path.join(ROOT, 'css', 'parts')) ? fs.readdirSync(path.join(ROOT, 'css', 'parts'), { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith('.css')).map((entry) => path.join(ROOT, 'css', 'parts', entry.name)) : [],
+];
+const cssDefined = new Set();
+const cssUses = [];
+for (const file of cssFiles) {
+  const source = fs.readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/'(?:\\.|[^'])*'|"(?:\\.|[^"])*"/g, '');
+  let depth = 0;
+  for (const character of source) {
+    if (character === '{') depth += 1;
+    else if (character === '}') depth -= 1;
+    if (depth < 0) throw new Error(`unbalanced "}" in ${path.relative(ROOT, file)}`);
+  }
+  if (depth !== 0) throw new Error(`unbalanced "{" in ${path.relative(ROOT, file)}`);
+  for (const match of source.matchAll(/--[\w-]+(?=\s*:)/g)) cssDefined.add(match[0]);
+  const usePattern = /var\(\s*(--[\w-]+)\s*(?:,[^()]*)?\)/g;
+  for (const match of source.matchAll(usePattern)) {
+    cssUses.push({ file: path.relative(ROOT, file), name: match[1], index: match.index });
+  }
+}
+const undefinedCss = cssUses.filter((use) => !cssDefined.has(use.name));
+const cssFailures = undefinedCss.map((use) => ({ file: use.file, code: 1, output: `undefined custom property ${use.name}` }));
 
 function run(command, args) {
   return new Promise((resolve) => {
@@ -70,14 +96,30 @@ const checks = files.map((file) => {
   }
 });
 const failures = [];
-if ((await lint).code !== 0) failures.push({ file: 'unused imports', ...(await lint) });
+const lintResult = await lint;
+if (lintResult.code !== 0) failures.push({ file: 'unused imports', ...lintResult });
 if (drift.code !== 0) failures.push({ file: 'android/assets/www drift', ...drift });
-failures.push(...checks.filter((result) => result.code !== 0));
+const syntaxFailures = checks.filter((result) => result.code !== 0);
+failures.push(...syntaxFailures, ...cssFailures);
+
+const unitTests = fs.existsSync(path.join(HERE, 'unit'))
+  ? fs.readdirSync(path.join(HERE, 'unit')).filter((name) => name.endsWith('.test.mjs')).sort()
+  : [];
+let unitResult = { code: 0, output: '' };
+if (runUnit && unitTests.length) {
+  console.log('unit  : running');
+  unitResult = await run(process.execPath, ['--test', ...unitTests.map((name) => path.join(HERE, 'unit', name))]);
+  if (unitResult.code !== 0) failures.push({ file: 'unit tests', ...unitResult });
+}
 for (const failure of failures) {
   console.error(`FAIL ${failure.file}`);
   if (failure.output) console.error(failure.output);
 }
 const elapsed = ((performance.now() - started) / 1000).toFixed(2);
-console.log(`${failures.length ? 'FAIL' : 'PASS'}: ${files.length} JS syntax checks, import lint, www sync (${elapsed}s)`);
+console.log(`js    : ${files.length - syntaxFailures.length}/${files.length} syntax checks passed`);
+console.log(`css   : ${cssFiles.length} files checked, ${undefinedCss.length} undefined variables`);
+console.log(`sync  : ${drift.code === 0 ? 'ok' : 'FAIL'}`);
+console.log(`unit  : ${!runUnit || !unitTests.length ? 'not run' : unitResult.code === 0 ? 'ok' : 'FAIL'}`);
+console.log(`${failures.length ? 'FAIL' : 'PASS'}: import lint, JS syntax, CSS sanity, www sync${runUnit && unitTests.length ? ', unit tests' : ''} (${elapsed}s)`);
 process.exitCode = failures.length ? 1 : 0;
 }

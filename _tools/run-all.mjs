@@ -1,11 +1,11 @@
-/* run-all：一条命令跑完 40 个测试套件
+/* run-all：一条命令跑完 41 个测试套件
    用法：node _tools/run-all.mjs [ROOT] [OUT] [EDGE]
      ROOT 默认项目根，OUT 默认 <ROOT>/_shots，EDGE 默认自动探测（或环境变量 ST_EDGE）
    做三件事：
      1) 用【绝对路径】ROOT 起静态服务器（8123）——test2~test20 依赖外部服务器，
         传相对路径会被 server.mjs 的目录越界守卫判成 403；
-     2) 默认串行跑 test.mjs → test2 ~ test40；--parallel [N] / ST_PARALLEL=N
-        时先串行 t1~t5，再以 N 个 worker 并行 t6~t40（各自独立 HTTP/DBG 端口）；
+     2) 默认串行跑 test.mjs → test2 ~ test41；--parallel [N] / ST_PARALLEL=N
+        时先串行 t1~t5，再以 N 个 worker 并行 t6~t41（各自独立 HTTP/DBG 端口）；
      3) 汇总每个套件的 通过/总数，任一失败则退出码 1。 */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -17,6 +17,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT = path.resolve(HERE, '..');
 const args = process.argv.slice(2);
 let parallelArg;
+let onlyArg;
 for (let i = 0; i < args.length; i += 1) {
   if (args[i] === '--parallel') {
     const value = args[i + 1];
@@ -28,11 +29,26 @@ for (let i = 0; i < args.length; i += 1) {
     parallelArg = args.splice(i, 1)[0].slice('--parallel='.length);
     break;
   }
+  if (args[i] === '--only') {
+    if (!args[i + 1] || args[i + 1].startsWith('--')) {
+      console.error('--only requires a comma-separated list (e.g. 38,39 or test38,test40)');
+      process.exit(2);
+    }
+    onlyArg = args.splice(i + 1, 1)[0];
+    args.splice(i, 1);
+    i -= 1;
+    continue;
+  }
+  if (args[i].startsWith('--only=')) {
+    onlyArg = args.splice(i, 1)[0].slice('--only='.length);
+    i -= 1;
+    continue;
+  }
 }
 const rawParallel = parallelArg ?? process.env.ST_PARALLEL;
 const parallel = rawParallel === undefined ? 1 : (rawParallel === '' ? Math.max(1, Math.min(4, (process.availableParallelism?.() || 2) - 1)) : Number(rawParallel));
 if (!Number.isInteger(parallel) || parallel < 1 || parallel > 35 || args.length > 3 || args.some((arg) => arg.startsWith('--'))) {
-  console.error('Usage: node _tools/run-all.mjs [ROOT] [OUT] [EDGE] [--parallel [N]] (or ST_PARALLEL=N; N=1-35)');
+  console.error('Usage: node _tools/run-all.mjs [ROOT] [OUT] [EDGE] [--parallel [N]] [--only LIST] (or ST_PARALLEL=N; N=1-35)');
   process.exit(2);
 }
 const ROOT = path.resolve(args[0] || PROJECT);
@@ -104,11 +120,26 @@ const SUITES = [
   { file: 'test38.mjs', dir: 't38', port: 8163, dbg: 9404, result: 'result38.json' },
   { file: 'test39.mjs', dir: 't39', port: 8164, dbg: 9405, result: 'result39.json' },
   { file: 'test40.mjs', dir: 't40', port: 8166, dbg: 9407, result: 'result40.json' },
+  { file: 'test41.mjs', dir: 't41', port: 8167, dbg: 9408, result: 'result41.json' },
 ];
+
+const requestedSuites = (onlyArg || '').split(',').map((value) => value.trim().toLowerCase()).filter(Boolean);
+const selectedSuites = onlyArg === undefined ? SUITES : SUITES.filter((suite, index) => {
+  const number = String(index + 1);
+  const name = path.basename(suite.file, '.mjs').toLowerCase();
+  return requestedSuites.some((requested) => requested === number || requested === name || requested === suite.file.toLowerCase());
+});
+if (onlyArg !== undefined && selectedSuites.length !== requestedSuites.length) {
+  const known = new Set(SUITES.flatMap((suite, index) => [String(index + 1), path.basename(suite.file, '.mjs').toLowerCase(), suite.file.toLowerCase()]));
+  const unknown = requestedSuites.filter((requested) => !known.has(requested));
+  console.error('Unknown suite(s): ' + unknown.join(', '));
+  process.exit(2);
+}
 
 console.log('ROOT =', ROOT);
 console.log('OUT  =', OUT);
 console.log('EDGE =', EDGE);
+if (onlyArg !== undefined) console.log('ONLY =', selectedSuites.map((suite) => suite.file).join(','));
 
 /* ---------- 静态服务器（绝对路径 ROOT） ---------- */
 const children = new Set();
@@ -179,16 +210,16 @@ function runSuite(s) {
 }
 
 const rows = [];
-for (const s of SUITES.slice(0, 5)) rows.push(await runSuite(s));
+for (const s of selectedSuites.filter((suite, index) => SUITES.indexOf(suite) < 5)) rows.push(await runSuite(s));
 if (parallel > 1 && !interrupted) {
-  console.log(`\n=== Parallel t6-t40: ${parallel} workers ===`);
-  const pending = SUITES.slice(5);
+  console.log(`\n=== Parallel suites: ${parallel} workers ===`);
+  const pending = selectedSuites.filter((suite) => SUITES.indexOf(suite) >= 5);
   async function worker() {
     while (pending.length && !interrupted) rows.push(await runSuite(pending.shift()));
   }
   await Promise.all(Array.from({ length: Math.min(parallel, pending.length) }, worker));
 } else {
-  for (const s of SUITES.slice(5)) rows.push(await runSuite(s));
+  for (const s of selectedSuites.filter((suite) => SUITES.indexOf(suite) >= 5)) rows.push(await runSuite(s));
 }
 stop();
 
@@ -200,11 +231,13 @@ console.log('\n===== 汇总 =====');
 for (const r of rows.sort((a, b) => Number(a.dir.slice(1)) - Number(b.dir.slice(1)))) {
   let n = 0;
   let ok = 0;
+  let failures = [];
   try {
     const data = JSON.parse(fs.readFileSync(path.join(r.out, r.result), 'utf8'));
     const list = Array.isArray(data) ? data : data.results || [];
     n = list.length;
     ok = list.filter((x) => x.ok).length;
+    failures = list.filter((x) => !x.ok).map((x) => String(x.name || x.id || x.title || x.test || JSON.stringify(x)));
   } catch (_) {}
   total += n;
   passed += ok;
@@ -217,7 +250,8 @@ for (const r of rows.sort((a, b) => Number(a.dir.slice(1)) - Number(b.dir.slice(
     '  exit=' + r.code +
     '  ' + Math.round(r.ms / 1000) + 's'
   );
+  if (bad && failures.length) console.log('       failed checks: ' + failures.join('; '));
 }
-console.log('\n合计 ' + passed + '/' + total + ' 通过，套件 ' + (rows.length - failedSuites) + '/' + rows.length);
+console.log('\n合计 ' + passed + '/' + total + ' 通过，套件 ' + (rows.length - failedSuites) + '/' + rows.length + (onlyArg === undefined ? '' : '（subset）'));
 if (interrupted) process.exit(130);
 process.exit(failedSuites || passed !== total ? 1 : 0);

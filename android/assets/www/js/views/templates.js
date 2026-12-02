@@ -39,9 +39,9 @@ function cardHtml(t) {
     + '<h3 class="tpl-title">' + esc(t.title) + '</h3>'
     + tagHtml(t.tags)
     + '<div class="tpl-actions">'
-    + '<button class="btn primary tpl-use" type="button" data-use="' + esc(t.id) + '">用这个记一笔</button>'
-    + '<button class="btn tpl-edit" type="button" data-edit="' + esc(t.id) + '">编辑</button>'
-    + '<button class="btn danger tpl-del" type="button" data-del="' + esc(t.id) + '">删除</button>'
+    + '<button class="btn primary tpl-use" type="button" data-use="' + esc(t.id) + '" aria-label="用「' + esc(t.title) + '」记一笔">用这个记一笔</button>'
+    + '<button class="btn tpl-edit" type="button" data-edit="' + esc(t.id) + '" aria-label="编辑模板「' + esc(t.title) + '」">编辑</button>'
+    + '<button class="btn danger tpl-del" type="button" data-del="' + esc(t.id) + '" aria-label="删除模板「' + esc(t.title) + '」">删除</button>'
     + '</div>'
     + '</article>';
 }
@@ -75,17 +75,31 @@ export function renderTemplates(ctx) {
   const html = hero + body;
 
   function mount(root) {
+    let disposed = false;      // 视图已离开：晚到的弹层回调不再写数据
+    let opening = false;       // 连点新建 / 编辑只开一个弹层
+    let clearing = false;      // 清空进行中，连点不重复执行
     function findTemplate(id) {
       return byId.get(id) || null;
     }
 
     const onClick = async function (e) {
+      if (disposed) return;
       const target = e.target instanceof Element ? e.target : null;
       if (!target) return;
       const newBtn = target.closest('[data-new]');
       if (newBtn) {
+        if (opening) return;
+        opening = true;
+        if (getTemplates().length >= TEMPLATE_LIMIT) {
+          toast('最多保留 ' + TEMPLATE_LIMIT + ' 条模板，先删掉一条再新建');
+          opening = false;
+          return;
+        }
         haptic();
-        openTemplateEditor(null, function () { ctx.refresh(); });
+        openTemplateEditor(null, function () {
+          opening = false;
+          if (!disposed) ctx.refresh();
+        });
         return;
       }
       const useBtn = target.closest('[data-use]');
@@ -103,8 +117,13 @@ export function renderTemplates(ctx) {
       }
       const editBtn = target.closest('[data-edit]');
       if (editBtn) {
+        if (opening) return;
+        opening = true;
         haptic();
-        openTemplateEditor(editBtn.dataset.edit, function () { ctx.refresh(); });
+        openTemplateEditor(editBtn.dataset.edit, function () {
+          opening = false;
+          if (!disposed) ctx.refresh();
+        });
         return;
       }
       const delBtn = target.closest('[data-del]');
@@ -117,7 +136,7 @@ export function renderTemplates(ctx) {
           okText: '删除',
           danger: true,
         });
-        if (!ok) return;
+        if (!ok || disposed) return;
         removeTemplate(tpl.id);
         haptic();
         toast('模板已删除');
@@ -126,13 +145,16 @@ export function renderTemplates(ctx) {
       }
       const clear = target.closest('[data-clear]');
       if (clear) {
+        if (clearing) return;
+        clearing = true;
         const ok = await confirmSheet({
           title: '清空全部模板？',
           desc: '共 ' + list.length + ' 条模板会被删除，已记下的学习记录不受影响。',
           okText: '清空',
           danger: true,
         });
-        if (!ok) return;
+        clearing = false;
+        if (!ok || disposed) return;
         const n = clearTemplates();
         haptic();
         toast('已清空 ' + n + ' 条模板');
@@ -140,7 +162,12 @@ export function renderTemplates(ctx) {
       }
     };
     root.addEventListener('click', onClick);
-    ctx.onLeave(() => root.removeEventListener('click', onClick));
+    ctx.onLeave(() => {
+      disposed = true;
+      opening = false;
+      clearing = false;
+      root.removeEventListener('click', onClick);
+    });
   }
 
   return { title: '常用模板', sub: '把常记的内容存下来，记一笔时一键填好', html, mount };
@@ -185,7 +212,8 @@ function openTemplateEditor(id, onChange) {
       });
 
       sheet.querySelector('[data-act="te-cancel"]').addEventListener('click', closeSheet);
-      sheet.querySelector('[data-act="te-save"]').addEventListener('click', function () {
+      const saveBtn = sheet.querySelector('[data-act="te-save"]');
+      saveBtn.addEventListener('click', function () {
         const title = titleInput.value.trim();
         if (!title) { toast('先写一句「学了什么」'); titleInput.focus(); return; }
         const dup = getTemplates().some(function (t) { return t.id !== id && (t.title || '').trim() === title; });
@@ -193,10 +221,11 @@ function openTemplateEditor(id, onChange) {
         const raw = minInput.value.trim();
         const minutes = raw === '' ? 0 : Math.max(0, Math.round(Number(raw) || 0));
         const tags = normTags(tagInput.value);
+        saveBtn.disabled = true;   // 防止连点重复保存
         const saved = editing
           ? updateTemplate(id, { subjectId: sid, title: title, minutes: minutes, tags: tags })
           : addTemplate({ subjectId: sid, title: title, minutes: minutes, tags: tags });
-        if (!saved) { toast('保存失败，检查一下内容'); return; }
+        if (!saved) { saveBtn.disabled = false; toast('保存失败，检查一下内容'); return; }
         closeSheet();
         haptic();
         toast(editing ? '模板已保存' : '已新建模板');

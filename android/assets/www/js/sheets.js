@@ -91,6 +91,31 @@ function readMinutes(input) {
   return Number.isFinite(value) ? Math.min(720, Math.max(0, Math.round(value))) : 0;
 }
 
+/* 严格解析时长：留空视为 0，非数字 / 越界返回 ok:false 供表单提示 */
+function readMinutesStrict(input) {
+  const raw = String(input.value).trim();
+  if (raw === '') return { ok: true, value: 0 };
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0 || value > 720) return { ok: false, value: 0 };
+  return { ok: true, value: Math.round(value) };
+}
+
+/* 校验失败：标记 aria-invalid、高亮并把焦点送到出错的输入框 */
+function markFieldInvalid(input, message) {
+  if (input && input.isConnected) {
+    input.setAttribute('aria-invalid', 'true');
+    input.classList.add('is-invalid');
+    input.focus({ preventScroll: false });
+  }
+  toast(message);
+}
+
+function clearFieldInvalid(input) {
+  if (!input) return;
+  input.removeAttribute('aria-invalid');
+  input.classList.remove('is-invalid');
+}
+
 function focusSheetField(input) {
   setTimeout(() => {
     if (input?.isConnected && isSheetOpen()) input.focus({ preventScroll: true });
@@ -294,43 +319,79 @@ export function openRecordSheet({ id = null, endTs, onChange, onSaved, initial, 
 
     onAction(sheet, 'cancel', closeOrBack);
 
+    const dateInput = sheet.querySelector('#r-date');
+    const saveBtn = sheet.querySelector('[data-act="save"]');
     let saving = false;
-    onAction(sheet, 'save', () => {
+
+    const submitForm = () => {
       if (saving) return;
       const title = titleInput.value.trim();
       const note = sheet.querySelector('#r-note').value.trim();
       const tags = normTags(tagsInput.value);
-      const minutes = readMinutes(minInput);
-      const dayKey = validDayKey(sheet.querySelector('#r-date').value) || dateKey(new Date());
-      if (!title) { toast('写一句「学了什么」吧'); titleInput.focus(); return; }
+      const minuteResult = readMinutesStrict(minInput);
+      const dayKey = validDayKey(dateInput.value);
+
+      if (!title) { markFieldInvalid(titleInput, '写一句「学了什么」吧'); return; }
       if (!sid) { toast('请先创建科目'); return; }
+      if (!minuteResult.ok) { markFieldInvalid(minInput, '时长需在 0–720 分钟之间'); return; }
+      if (!dayKey) { markFieldInvalid(dateInput, '请选择有效日期'); return; }
+
+      // 忙碌锁：快速双击 / Ctrl+Enter 连按只会记一次
       saving = true;
+      if (saveBtn) { saveBtn.disabled = true; saveBtn.setAttribute('aria-busy', 'true'); }
 
-      // 日期换了就重算起止时间
-      let endTs = end;
-      if (dayKey !== initKey) {
-        const d = parseKey(dayKey);
-        if (dayKey === dateKey(new Date())) {
-          endTs = Date.now();
-        } else {
-          d.setHours(20, 0, 0, 0);
-          endTs = d.getTime();
+      try {
+        const minutes = minuteResult.value;
+
+        // 日期换了就重算起止时间
+        let endTs = end;
+        if (dayKey !== initKey) {
+          const d = parseKey(dayKey);
+          if (dayKey === dateKey(new Date())) {
+            endTs = Date.now();
+          } else {
+            d.setHours(20, 0, 0, 0);
+            endTs = d.getTime();
+          }
         }
-      }
 
-      if (editing) {
-        updateSession(id, { subjectId: sid, title, note, minutes, tags, end: endTs });
-        toast('已保存');
-      } else {
-        const created = addSession({
-          subjectId: sid, title, note, minutes, tags, end: endTs,
-          start: endTs - minutes * 60000,
-        });
-        toast(minutes > 0 ? `已记下 · ${fmtMinShort(minutes)}` : '已记下');
-        if (onSaved) onSaved(created);
+        if (editing) {
+          updateSession(id, { subjectId: sid, title, note, minutes, tags, end: endTs });
+          toast('已保存');
+        } else {
+          const created = addSession({
+            subjectId: sid, title, note, minutes, tags, end: endTs,
+            start: endTs - minutes * 60000,
+          });
+          toast(minutes > 0 ? `已记下 · ${fmtMinShort(minutes)}` : '已记下');
+          if (onSaved) onSaved(created);
+        }
+        closeOrBack();
+        if (onChange) onChange();
+      } catch (err) {
+        console.error('[save]', err);
+        saving = false;
+        if (saveBtn) { saveBtn.disabled = false; saveBtn.removeAttribute('aria-busy'); }
+        toast('保存失败，请重试');
       }
-      closeOrBack();
-      if (onChange) onChange();
+    };
+
+    onAction(sheet, 'save', submitForm);
+
+    // Ctrl + Enter / Cmd + Enter 快捷保存（表单内任意位置，含备注输入框）
+    sheet.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'Enter' || e.key === 'NumpadEnter')) {
+        e.preventDefault();
+        submitForm();
+      }
+    });
+
+    // 用户开始修正时清掉错误态
+    [titleInput, minInput, dateInput].forEach((input) => {
+      if (!input) return;
+      ['input', 'change'].forEach((type) => {
+        input.addEventListener(type, () => clearFieldInvalid(input));
+      });
     });
 
     /* 存为模板 */

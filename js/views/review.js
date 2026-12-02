@@ -4,6 +4,14 @@ import { esc, fmtMin, fmtMinShort, monthDayCN, openSheet, closeSheet, toast, hap
 import { openRecordSheet } from '../sheets.js';
 import { drawYearPoster } from '../report.js';
 
+function isActivationKey(event) {
+  return event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar';
+}
+
+function monthTitle(index, month) {
+  return (index + 1) + ' 月 · ' + fmtMinShort(month.min) + ' · ' + month.count + ' 条';
+}
+
 function hourBandText(h) {
   if (h < 5) return '凌晨';
   if (h < 9) return '清晨';
@@ -87,7 +95,8 @@ export function renderReview(ctx) {
         <div class="chart" id="month-chart">
           ${d.byMonth.map((m, i) => {
             const h = Math.max(m.min ? 5 : 3, Math.round((m.min / maxMonth) * 100));
-            return '<div class="chart-col" data-month="' + (i + 1) + '" title="' + (i + 1) + ' 月 · ' + fmtMinShort(m.min) + ' · ' + m.count + ' 条">' +
+            const label = monthTitle(i, m);
+            return '<div class="chart-col" role="button" tabindex="0" data-month="' + (i + 1) + '" title="' + label + '" aria-label="' + label + '">' +
               '<div class="chart-bar' + (m.min ? ' has' : '') + '" style="height:' + h + '%"></div>' +
               '<div class="chart-lbl">' + (i + 1) + '</div></div>';
           }).join('')}
@@ -130,8 +139,15 @@ export function renderReview(ctx) {
   }
 
   function mount(root) {
+    let disposed = false;
+    const unbinders = [];
+    const bindEvt = (el, type, fn) => {
+      el.addEventListener(type, fn);
+      unbinders.push(() => el.removeEventListener(type, fn));
+    };
+
     root.querySelectorAll('[data-year-step]').forEach((b) => {
-      b.addEventListener('click', () => {
+      bindEvt(b, 'click', () => {
         const delta = Number(b.dataset.yearStep);
         const next = Math.min(currentYear, Math.max(2000, year + delta));
         if (next === year) return;
@@ -139,11 +155,21 @@ export function renderReview(ctx) {
       });
     });
     const addBtn = root.querySelector('[data-act="add"]');
-    if (addBtn) addBtn.addEventListener('click', () => openRecordSheet({ onChange: () => ctx.refresh() }));
+    if (addBtn) bindEvt(addBtn, 'click', () => openRecordSheet({ onChange: () => ctx.refresh() }));
     const posterBtn = root.querySelector('[data-act="year-poster"]');
-    if (posterBtn) posterBtn.addEventListener('click', openPoster);
+    if (posterBtn) bindEvt(posterBtn, 'click', openPoster);
     const textBtn = root.querySelector('[data-act="year-text"]');
-    if (textBtn) textBtn.addEventListener('click', copyText);
+    if (textBtn) bindEvt(textBtn, 'click', copyText);
+    const monthChart = root.querySelector('#month-chart');
+    if (monthChart) {
+      bindEvt(monthChart, 'keydown', (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        const monthBar = target && target.closest('[data-month]');
+        if (!monthBar || !isActivationKey(event)) return;
+        event.preventDefault();
+        toast(monthBar.title);
+      });
+    }
   }
 
   function openPoster() {
@@ -159,9 +185,19 @@ export function renderReview(ctx) {
         <button class="btn primary" type="button" data-act="save-img">保存图片</button>
       </div>`, (sheet) => {
       const canvas = sheet.querySelector('#year-canvas');
-      drawYearPoster(canvas, d);
+      const saveBtn = sheet.querySelector('[data-act="save-img"]');
+      let posterReady = false;
+      saveBtn.disabled = true;
+      try {
+        drawYearPoster(canvas, d);
+        posterReady = true;
+      } finally {
+        saveBtn.disabled = !posterReady;
+      }
       sheet.querySelector('[data-act="cancel"]').addEventListener('click', closeSheet);
-      sheet.querySelector('[data-act="save-img"]').addEventListener('click', () => {
+      saveBtn.addEventListener('click', () => {
+        if (disposed || !posterReady || saveBtn.disabled) return;
+        saveBtn.disabled = true;
         try {
           const dataUrl = canvas.toDataURL('image/png');
           const name = '年度回顾-' + year + '.png';
@@ -182,6 +218,8 @@ export function renderReview(ctx) {
         } catch (err) {
           console.error(err);
           toast('保存失败');
+        } finally {
+          saveBtn.disabled = false;
         }
       });
     });
@@ -190,21 +228,37 @@ export function renderReview(ctx) {
   function copyText() {
     haptic();
     const text = yearlyText(d);
-    const done = () => toast('已复制年度总结');
+    const done = () => {
+      if (!disposed) toast('已复制年度总结');
+    };
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
     } else fallbackCopy(text, done);
   }
 
   function fallbackCopy(text, done) {
+    if (disposed) return;
     const ta = document.createElement('textarea');
     ta.value = text;
-    ta.style.cssText = 'position:fixed;opacity:0;top:0';
+    ta.setAttribute('readonly', '');
+    ta.setAttribute('aria-hidden', 'true');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
     document.body.appendChild(ta);
+    ta.focus();
     ta.select();
-    try { document.execCommand('copy'); done(); } catch (_) { toast('复制失败，请手动选择文字'); }
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch (_) {}
     ta.remove();
+    if (disposed) return;
+    if (copied) done();
+    else toast('复制失败，请手动选择文字');
   }
 
-  return { title: '年度回顾', sub: year + ' 年，看看自己走了多远', html, mount };
+  function cleanup() {
+    disposed = true;
+    unbinders.forEach((unbind) => unbind());
+    unbinders.length = 0;
+  }
+
+  return { title: '年度回顾', sub: year + ' 年，看看自己走了多远', html, mount, cleanup };
 }

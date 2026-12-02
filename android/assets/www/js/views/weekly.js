@@ -6,6 +6,14 @@ import { weekData, weeklyText, drawWeeklyPoster, posterFilename } from '../repor
 
 const WEEK_CN = ['日', '一', '二', '三', '四', '五', '六'];
 
+function isActivationKey(event) {
+  return event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar';
+}
+
+function dayLabel(weekday, day) {
+  return weekday + ' · ' + day.key + ' · ' + (day.minutes ? fmtMinShort(day.minutes) : '没有记录');
+}
+
 function hourBandText(h) {
   if (h < 0) return '—';
   if (h < 5) return '凌晨';
@@ -78,7 +86,7 @@ export function renderWeekly(ctx) {
     <section class="card fade-in week-chart-card">
       <div class="card-title"><h3>这一周</h3><span class="more">最高 ${fmtMinShort(Math.max(0, ...d.daily.map((x) => x.minutes)))}</span></div>
       <div class="week-days" id="week-days">
-        ${d.daily.map((x, i) => `<button class="week-day${x.minutes ? '' : ' is-zero'}${x.isToday ? ' is-today' : ''}${x.goalMet ? ' is-goal' : ''}${x.future ? ' is-future' : ''}" type="button" data-day="${x.key}"${x.future ? ' disabled' : ''} aria-label="${WEEK_CN[(weekStart + i) % 7]} · ${x.key} · ${x.minutes ? fmtMinShort(x.minutes) : '没有记录'}">
+        ${d.daily.map((x, i) => `<button class="week-day${x.minutes ? '' : ' is-zero'}${x.isToday ? ' is-today' : ''}${x.goalMet ? ' is-goal' : ''}${x.future ? ' is-future' : ''}" type="button" data-day="${x.key}"${x.future ? ' disabled' : ''} aria-label="${dayLabel(WEEK_CN[(weekStart + i) % 7], x)}">
           <span class="week-day-bar"><i style="height:${x.minutes ? Math.max(6, Math.round((x.minutes / maxDay) * 100)) : 0}%"></i></span>
           <span class="week-day-val">${x.minutes ? fmtMinShort(x.minutes) : ''}</span>
           <span class="week-day-lbl">周${WEEK_CN[(weekStart + i) % 7]}<em>${x.day}</em></span>
@@ -99,6 +107,22 @@ export function renderWeekly(ctx) {
         </div>` : '<p class="hint" style="margin:12px 0 0">给科目设置每周目标后，这里会显示每个科目的完成进度。</p>'}
       <p class="hint mt12">周总目标在「我的 · 学习目标」里设置，科目目标在科目编辑里设置。</p>
     </section>`;
+
+  const planCard = d.plan && (d.plan.total > 0 || d.plan.estMin > 0) ? `
+    <section class="card fade-in week-plan-card">
+      <div class="card-title"><h3>本周计划对照</h3><span class="more">完成 ${d.plan.done}/${d.plan.total} 项（${d.plan.pct}%）</span></div>
+      <div class="hero-bar"><i style="width:${Math.min(100, Math.max(0, d.plan.pct))}%"></i></div>
+      ${d.plan.estMin > 0 ? `
+        <div class="week-plan-compare">
+          <div class="week-plan-cell"><span>预计投入</span><b>${fmtMinShort(d.plan.estMin)}</b></div>
+          <div class="week-plan-cell"><span>实际学习</span><b>${fmtMinShort(d.plan.actualMin)}</b></div>
+          <div class="week-plan-cell week-plan-diff${d.plan.diffMin > 0 ? ' is-pos' : d.plan.diffMin < 0 ? ' is-neg' : ' is-even'}">
+            <span>${d.plan.diffMin > 0 ? '超出预计' : d.plan.diffMin < 0 ? '距离预计还差' : '与预计持平'}</span>
+            <b>${d.plan.diffMin === 0 ? '·' : fmtMinShort(Math.abs(d.plan.diffMin))}</b>
+          </div>
+        </div>` : ''}
+      <a class="week-plan-link" href="#/plan?week=${dateKey(start)}">去本周计划调整 ›</a>
+    </section>` : '';
 
   const subjectCard = d.subjects.length ? `
     <section class="card fade-in">
@@ -152,7 +176,7 @@ export function renderWeekly(ctx) {
       <button class="btn primary block" type="button" data-act="week-add">＋ 记一笔</button>
     </section>`;
 
-  const html = nav + hero + (d.count === 0 ? emptyCard : daysCard + goalCard + subjectCard + tagCard + highlightCard + summaryCard + shareCard);
+  const html = nav + hero + (d.count === 0 ? emptyCard : daysCard + planCard + goalCard + subjectCard + tagCard + highlightCard + summaryCard + shareCard);
 
   function goWeek(delta) {
     const target = addDays(start, delta * 7);
@@ -160,25 +184,41 @@ export function renderWeekly(ctx) {
     ctx.go('#/weekly?week=' + dateKey(target));
   }
 
+  let disposed = false;
+  const unbinders = [];
+
   function mount(root) {
+    const bindEvt = (el, type, fn) => {
+      el.addEventListener(type, fn);
+      unbinders.push(() => el.removeEventListener(type, fn));
+    };
+
     root.querySelectorAll('[data-week-step]').forEach((b) => {
-      b.addEventListener('click', () => goWeek(Number(b.dataset.weekStep)));
+      bindEvt(b, 'click', () => goWeek(Number(b.dataset.weekStep)));
     });
     const currentBtn = root.querySelector('[data-week-current]');
-    if (currentBtn) currentBtn.addEventListener('click', () => ctx.go('#/weekly'));
+    if (currentBtn) bindEvt(currentBtn, 'click', () => ctx.go('#/weekly'));
     const daysList = root.querySelector('#week-days');
     if (daysList) {
-      daysList.addEventListener('click', (event) => {
-        const dayBtn = event.target.closest('[data-day]');
+      bindEvt(daysList, 'click', (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        const dayBtn = target && target.closest('[data-day]');
         if (dayBtn && !dayBtn.disabled) openDaySheet(dayBtn.dataset.day, () => ctx.refresh());
+      });
+      bindEvt(daysList, 'keydown', (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        const dayBtn = target && target.closest('[data-day]');
+        if (!dayBtn || dayBtn.disabled || !isActivationKey(event)) return;
+        event.preventDefault();
+        openDaySheet(dayBtn.dataset.day, () => ctx.refresh());
       });
     }
     const addBtn = root.querySelector('[data-act="week-add"]');
-    if (addBtn) addBtn.addEventListener('click', () => openRecordSheet({ onChange: () => ctx.refresh() }));
+    if (addBtn) bindEvt(addBtn, 'click', () => openRecordSheet({ onChange: () => ctx.refresh() }));
     const posterBtn = root.querySelector('[data-act="week-poster"]');
-    if (posterBtn) posterBtn.addEventListener('click', openPoster);
+    if (posterBtn) bindEvt(posterBtn, 'click', openPoster);
     const textBtn = root.querySelector('[data-act="week-text"]');
-    if (textBtn) textBtn.addEventListener('click', copyText);
+    if (textBtn) bindEvt(textBtn, 'click', copyText);
   }
 
   function openPoster() {
@@ -194,9 +234,19 @@ export function renderWeekly(ctx) {
         <button class="btn primary" type="button" data-act="save-img">保存图片</button>
       </div>`, (sheet) => {
       const canvas = sheet.querySelector('#week-canvas');
-      drawWeeklyPoster(canvas, d);
+      const saveBtn = sheet.querySelector('[data-act="save-img"]');
+      let posterReady = false;
+      saveBtn.disabled = true;
+      try {
+        drawWeeklyPoster(canvas, d);
+        posterReady = true;
+      } finally {
+        saveBtn.disabled = !posterReady;
+      }
       sheet.querySelector('[data-act="cancel"]').addEventListener('click', closeSheet);
-      sheet.querySelector('[data-act="save-img"]').addEventListener('click', () => {
+      saveBtn.addEventListener('click', () => {
+        if (disposed || !posterReady || saveBtn.disabled) return;
+        saveBtn.disabled = true;
         try {
           const dataUrl = canvas.toDataURL('image/png');
           const name = posterFilename(d);
@@ -217,6 +267,8 @@ export function renderWeekly(ctx) {
         } catch (err) {
           console.error(err);
           toast('保存失败');
+        } finally {
+          saveBtn.disabled = false;
         }
       });
     });
@@ -225,21 +277,35 @@ export function renderWeekly(ctx) {
   function copyText() {
     haptic();
     const text = weeklyText(d);
-    const done = () => toast('已复制周报总结');
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
-    } else fallbackCopy(text, done);
+      const success = () => {
+        if (!disposed) toast('已复制周报总结');
+      };
+      navigator.clipboard.writeText(text).then(success).catch(() => fallbackCopy(text, '已复制周报总结'));
+    } else fallbackCopy(text, '已复制周报总结');
   }
 
-  function fallbackCopy(text, done) {
+  function fallbackCopy(text, successMessage) {
+    if (disposed) return;
     const ta = document.createElement('textarea');
     ta.value = text;
-    ta.style.cssText = 'position:fixed;opacity:0;top:0';
+    ta.setAttribute('readonly', '');
+    ta.setAttribute('aria-hidden', 'true');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
     document.body.appendChild(ta);
+    ta.focus();
     ta.select();
-    try { document.execCommand('copy'); done(); } catch (_) { toast('复制失败，请手动选择文字'); }
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch (_) {}
     ta.remove();
+    if (!disposed) toast(copied ? successMessage : '复制失败，请手动选择文字');
   }
 
-  return { title: '学习周报', sub: d.rangeText + ' · 这一周走了多远', html, mount };
+  function cleanup() {
+    disposed = true;
+    unbinders.forEach((unbind) => unbind());
+    unbinders.length = 0;
+  }
+
+  return { title: '学习周报', sub: d.rangeText + ' · 这一周走了多远', html, mount, cleanup };
 }

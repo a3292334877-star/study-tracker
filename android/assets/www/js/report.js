@@ -1,5 +1,5 @@
 /* 周报：文字总结 + Canvas 海报卡片导出 */
-import { getState, getSubject, dateKey, addDays, startOfWeek, parseKey } from './store.js';
+import { getState, getSubject, dateKey, addDays, startOfWeek, parseKey, planWeek } from './store.js';
 import { fmtMinShort, fmtMin } from './util.js';
 
 const POSTER_FONT = '"PingFang SC","Microsoft YaHei",sans-serif';
@@ -297,6 +297,7 @@ export function weekData(weekStart = 1, ref = new Date()) {
 
   const first = parseKey(keys[0]);
   const last = parseKey(keys[6]);
+  const pw = planWeek(keys[0]) || {};
   const rangeText = first.getFullYear() === last.getFullYear()
     ? `${first.getMonth() + 1}月${first.getDate()}日 - ${last.getMonth() + 1}月${last.getDate()}日`
     : `${first.getFullYear()}年${first.getMonth() + 1}月${first.getDate()}日 - ${last.getFullYear()}年${last.getMonth() + 1}月${last.getDate()}日`;
@@ -320,6 +321,14 @@ export function weekData(weekStart = 1, ref = new Date()) {
     bestDay,
     peakHour,
     tags,
+    plan: {
+      total: pw.total || 0,
+      done: pw.done || 0,
+      pct: pw.pct || 0,
+      estMin: pw.planned || pw.totalMin || 0,
+      actualMin: totalMin,
+      diffMin: totalMin - (pw.planned || pw.totalMin || 0),
+    },
   };
 }
 
@@ -331,6 +340,11 @@ export function weeklyText(d) {
   lines.push('');
   lines.push(`⏱ 累计学习 ${fmtMinShort(d.totalMin)} · ${d.count} 条记录 · 学习 ${d.activeDays} 天`);
   if (d.weeklyGoal > 0) lines.push(`🎯 周总目标 ${fmtMinShort(d.totalMin)} / ${fmtMinShort(d.weeklyGoal)}（${d.goalPct}%）`);
+  if (d.plan && d.plan.total > 0) {
+    lines.push(d.plan.estMin > 0
+      ? `本周计划：完成 ${d.plan.done}/${d.plan.total} 项（${d.plan.pct}%） · 预计 ${fmtMinShort(d.plan.estMin)} / 实际 ${fmtMinShort(d.plan.actualMin)}`
+      : `本周计划：完成 ${d.plan.done}/${d.plan.total} 项（${d.plan.pct}%）`);
+  }
   if (d.goalTotal > 0) lines.push(`🎯 周目标达成 ${d.goalMet}/${d.goalTotal} 个科目`);
   if (d.subjects.length) {
     lines.push('');

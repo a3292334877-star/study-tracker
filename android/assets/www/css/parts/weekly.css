@@ -47,3 +47,30 @@
 .week-empty{text-align:center}
 .week-empty .empty{padding:8px 0 4px}
 .week-empty .btn{margin-top:6px}
+
+/* 本周计划对照（v1.39） */
+.week-plan-card .hero-bar{margin:10px 0 0}
+.week-plan-compare{
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:14px;
+}
+.week-plan-cell{
+  display:flex;flex-direction:column;gap:3px;min-width:0;
+  padding:9px 10px;border-radius:12px;background:var(--surface-2);
+}
+.week-plan-cell span{font-size:11px;font-weight:600;color:var(--text-3)}
+.week-plan-cell b{font-size:14px;font-weight:700;color:var(--text);white-space:nowrap}
+.week-plan-diff.is-pos b{color:var(--success,#12b76a)}
+.week-plan-diff.is-neg b{color:var(--warn,#f79009)}
+.week-plan-diff.is-even b{color:var(--text-3)}
+.week-plan-link{
+  display:block;margin-top:12px;text-align:center;
+  font-size:12px;font-weight:600;color:var(--primary);
+  text-decoration:none;-webkit-tap-highlight-color:transparent;
+}
+.week-plan-link:active{opacity:.72}
+
+@media (max-width:390px){
+  .week-plan-compare{gap:6px}
+  .week-plan-cell{padding:8px 8px}
+  .week-plan-cell b{font-size:13px}
+}

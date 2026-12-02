@@ -111,28 +111,41 @@ export function renderCalendar(ctx) {
   `;
 
   function mount(root) {
-    root.querySelectorAll('[data-year-step]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const next = Math.min(currentYear, Math.max(2000, year + Number(b.dataset.yearStep)));
+    const onClick = (event) => {
+      const yearBtn = event.target.closest('[data-year-step]');
+      if (yearBtn && root.contains(yearBtn)) {
+        const next = Math.min(currentYear, Math.max(2000, year + Number(yearBtn.dataset.yearStep)));
         if (next === year) return;
         haptic();
         ctx.go(calHref(next, view, currentYear));
-      });
-    });
-    root.querySelectorAll('[data-cal-view]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const nextView = b.dataset.calView === 'goal' ? 'goal' : 'volume';
-        if (nextView === view || b.disabled) return;
+        return;
+      }
+      const viewBtn = event.target.closest('[data-cal-view]');
+      if (viewBtn && root.contains(viewBtn)) {
+        const nextView = viewBtn.dataset.calView === 'goal' ? 'goal' : 'volume';
+        if (nextView === view || viewBtn.disabled) return;
         haptic();
         ctx.go(calHref(year, nextView, currentYear));
-      });
-    });
-    root.querySelectorAll('[data-day]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (btn.disabled) return;
-        haptic();
-        openDaySheet(btn.dataset.day, () => ctx.refresh());
-      });
+        return;
+      }
+      const dayBtn = event.target.closest('[data-day]');
+      if (!dayBtn || !root.contains(dayBtn) || dayBtn.disabled) return;
+      event.preventDefault();
+      haptic();
+      openDaySheet(dayBtn.dataset.day, () => ctx.refresh());
+    };
+    const onKeydown = (event) => {
+      if ((event.key !== 'Enter' && event.code !== 'Space') || event.repeat) return;
+      const dayBtn = event.target.closest('[data-day]');
+      if (!dayBtn || !root.contains(dayBtn) || dayBtn.disabled) return;
+      event.preventDefault();
+      dayBtn.click();
+    };
+    root.addEventListener('click', onClick);
+    root.addEventListener('keydown', onKeydown);
+    ctx.onLeave(() => {
+      root.removeEventListener('click', onClick);
+      root.removeEventListener('keydown', onKeydown);
     });
   }
 

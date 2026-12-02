@@ -6,6 +6,14 @@ import { drawMonthPoster } from '../report.js';
 
 const WEEK_CN = ['日', '一', '二', '三', '四', '五', '六'];
 
+function isActivationKey(event) {
+  return event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar';
+}
+
+function dayLabel(cell) {
+  return cell.key + ' · ' + (cell.minutes ? fmtMinShort(cell.minutes) : '没有记录');
+}
+
 function hourBandText(h) {
   if (h < 0) return '—';
   if (h < 5) return '凌晨';
@@ -107,7 +115,7 @@ export function renderMonthly(ctx) {
       <div class="month-weekdays">${weekHeaders.map((w) => '<span>' + w + '</span>').join('')}</div>
       <div class="month-grid" id="month-grid">
         ${cells.map((c) => c
-          ? '<button class="month-cell lv' + c.level + (c.goalMet ? ' is-goal-met' : '') + (c.future ? ' is-future' : '') + (c.key === todayKey ? ' is-today' : '') + '" type="button" data-day="' + c.key + '" aria-label="' + c.key + ' · ' + (c.minutes ? fmtMinShort(c.minutes) : '没有记录') + '"><span>' + c.day + '</span></button>'
+          ? '<button class="month-cell lv' + c.level + (c.goalMet ? ' is-goal-met' : '') + (c.future ? ' is-future' : '') + (c.key === todayKey ? ' is-today' : '') + '" type="button" data-day="' + c.key + '" aria-label="' + dayLabel(c) + '"><span>' + c.day + '</span></button>'
           : '<span class="month-cell is-empty"></span>').join('')}
       </div>
       <div class="month-legend"><span>少</span><i class="month-dot lv1"></i><i class="month-dot lv2"></i><i class="month-dot lv3"></i><i class="month-dot lv4"></i><span>多</span><span class="month-legend-goal">◉ 达标日</span></div>
@@ -157,20 +165,35 @@ export function renderMonthly(ctx) {
   }
 
   function mount(root) {
+    let disposed = false;
+    const unbinders = [];
+    const bindEvt = (el, type, fn) => {
+      el.addEventListener(type, fn);
+      unbinders.push(() => el.removeEventListener(type, fn));
+    };
+
     root.querySelectorAll('[data-month-step]').forEach((b) => {
-      b.addEventListener('click', () => goMonth(Number(b.dataset.monthStep)));
+      bindEvt(b, 'click', () => goMonth(Number(b.dataset.monthStep)));
     });
     const monthGrid = root.querySelector('#month-grid');
     if (monthGrid) {
-      monthGrid.addEventListener('click', (event) => {
-        const dayBtn = event.target.closest('[data-day]');
-        if (dayBtn) openDaySheet(dayBtn.dataset.day, () => ctx.refresh());
+      bindEvt(monthGrid, 'click', (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        const dayBtn = target && target.closest('[data-day]');
+        if (dayBtn && !dayBtn.disabled) openDaySheet(dayBtn.dataset.day, () => ctx.refresh());
+      });
+      bindEvt(monthGrid, 'keydown', (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        const dayBtn = target && target.closest('[data-day]');
+        if (!dayBtn || dayBtn.disabled || !isActivationKey(event)) return;
+        event.preventDefault();
+        openDaySheet(dayBtn.dataset.day, () => ctx.refresh());
       });
     }
     const posterBtn = root.querySelector('[data-act="month-poster"]');
-    if (posterBtn) posterBtn.addEventListener('click', openPoster);
+    if (posterBtn) bindEvt(posterBtn, 'click', openPoster);
     const textBtn = root.querySelector('[data-act="month-text"]');
-    if (textBtn) textBtn.addEventListener('click', copyText);
+    if (textBtn) bindEvt(textBtn, 'click', copyText);
   }
 
   function openPoster() {
@@ -186,9 +209,19 @@ export function renderMonthly(ctx) {
         <button class="btn primary" type="button" data-act="save-img">保存图片</button>
       </div>`, (sheet) => {
       const canvas = sheet.querySelector('#month-canvas');
-      drawMonthPoster(canvas, d);
+      const saveBtn = sheet.querySelector('[data-act="save-img"]');
+      let posterReady = false;
+      saveBtn.disabled = true;
+      try {
+        drawMonthPoster(canvas, d);
+        posterReady = true;
+      } finally {
+        saveBtn.disabled = !posterReady;
+      }
       sheet.querySelector('[data-act="cancel"]').addEventListener('click', closeSheet);
-      sheet.querySelector('[data-act="save-img"]').addEventListener('click', () => {
+      saveBtn.addEventListener('click', () => {
+        if (disposed || !posterReady || saveBtn.disabled) return;
+        saveBtn.disabled = true;
         try {
           const dataUrl = canvas.toDataURL('image/png');
           const name = '学习月报-' + d.year + '-' + String(d.month + 1).padStart(2, '0') + '.png';
@@ -209,6 +242,8 @@ export function renderMonthly(ctx) {
         } catch (err) {
           console.error(err);
           toast('保存失败');
+        } finally {
+          saveBtn.disabled = false;
         }
       });
     });
@@ -217,21 +252,37 @@ export function renderMonthly(ctx) {
   function copyText() {
     haptic();
     const text = monthlyText(d);
-    const done = () => toast('已复制月报总结');
+    const done = () => {
+      if (!disposed) toast('已复制月报总结');
+    };
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
     } else fallbackCopy(text, done);
   }
 
   function fallbackCopy(text, done) {
+    if (disposed) return;
     const ta = document.createElement('textarea');
     ta.value = text;
-    ta.style.cssText = 'position:fixed;opacity:0;top:0';
+    ta.setAttribute('readonly', '');
+    ta.setAttribute('aria-hidden', 'true');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
     document.body.appendChild(ta);
+    ta.focus();
     ta.select();
-    try { document.execCommand('copy'); done(); } catch (_) { toast('复制失败，请手动选择文字'); }
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch (_) {}
     ta.remove();
+    if (disposed) return;
+    if (copied) done();
+    else toast('复制失败，请手动选择文字');
   }
 
-  return { title: '月度报告', sub: d.label + ' · 看看这个月走了多远', html, mount };
+  function cleanup() {
+    disposed = true;
+    unbinders.forEach((unbind) => unbind());
+    unbinders.length = 0;
+  }
+
+  return { title: '月度报告', sub: d.label + ' · 看看这个月走了多远', html, mount, cleanup };
 }

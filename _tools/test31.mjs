@@ -48,10 +48,10 @@ check('数据安全修复落在源码',
     && storeSrc.includes('isPlainObject')
     && storeSrc.includes('Number.isFinite'), true);
 check('版本：sw v35 / manifest 29-1.30 / 页脚 v1.30',
-  swSrc.includes("const CACHE = 'study-tracker-v44';")
-    && manifestXml.includes('android:versionCode="38"')
-    && manifestXml.includes('android:versionName="1.38"')
-    && meSrc.includes('学习记录 v1.38'), true);
+  swSrc.includes("const CACHE = 'study-tracker-v45';")
+    && manifestXml.includes('android:versionCode="39"')
+    && manifestXml.includes('android:versionName="1.39"')
+    && meSrc.includes('学习记录 v1.39'), true);
 check('README v1.30 段与科目合并',
   /^### v1\.30/m.test(readme) && readme.includes('versionCode 29') && readme.includes('科目合并'), true);
 

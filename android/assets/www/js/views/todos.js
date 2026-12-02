@@ -89,7 +89,7 @@ function openEditTodoSheet(item) {
       </div>
       <div class="field">
         <label for="todo-edit-date">日期</label>
-        <input class="input" id="todo-edit-date" type="date" value="${item.occurrence}" />
+        <input class="input" id="todo-edit-date" type="date" value="${item.occurrence}" aria-label="任务日期" />
       </div>
       <div class="sheet-actions">
         <button class="btn" type="button" data-act="no">取消</button>
@@ -101,10 +101,12 @@ function openEditTodoSheet(item) {
         bindChipChoice(sheet, '[data-edit-subject]', (btn) => { subjectId = btn.dataset.editSubject || null; });
         bindChipChoice(sheet, '[data-edit-min]', (btn) => { minutes = Number(btn.dataset.editMin) || 0; });
         sheet.querySelector('[data-act="no"]').addEventListener('click', () => finish(null));
-        sheet.querySelector('[data-act="yes"]').addEventListener('click', () => {
+        const yesBtn = sheet.querySelector('[data-act="yes"]');
+        yesBtn.addEventListener('click', () => {
           const text = input.value.trim();
           if (!text) { input.focus(); return; }
           const dateKeyVal = /^\d{4}-\d{2}-\d{2}$/.test(dateEl.value) ? dateEl.value : item.occurrence;
+          yesBtn.disabled = true;   // 防止连点重复保存
           finish({ text, subjectId, minutes, dateKey: dateKeyVal });
         });
         input.addEventListener('keydown', (e) => {
@@ -169,7 +171,7 @@ function taskRow(t, todayKey) {
   const recordHtml = t.done ? '' : '<button class="task-record" type="button" data-act="record" title="记一笔" aria-label="记一笔">✎</button>';
   const editHtml = '<button class="todo-more" type="button" data-act="edit" title="编辑任务" aria-label="编辑任务">⋯</button>';
   return '<div class="plan-task todo-task' + (t.done ? ' done' : '') + (isOverdue ? ' is-overdue' : '') + '" data-occ="' + t.occurrence + '" data-id="' + t.id + '" data-repeat="' + normRepeat(t.repeat) + '">'
-    + '<button class="plan-check" type="button" data-act="toggle" aria-label="' + (t.done ? '标记未完成' : '标记完成') + '">' + (t.done ? '✓' : '○') + '</button>'
+    + '<button class="plan-check" type="button" data-act="toggle" aria-pressed="' + (t.done ? 'true' : 'false') + '" aria-label="' + (t.done ? '标记未完成' : '标记完成') + '">' + (t.done ? '✓' : '○') + '</button>'
     + '<div class="plan-text"><span class="plan-title">' + esc(t.text) + '</span>' + subjectHtml + '</div>'
     + durationHtml
     + repeatHtml
@@ -205,7 +207,7 @@ function listHtml(list, filter, todayKey, tomorrowKey) {
     const hasOverdue = pastDays > 0 && items.some((t) => !t.done);
     return '<section class="todo-group fade-in">'
       + '<div class="todo-group-head"><span>' + groupDateLabel(key, todayKey, tomorrowKey) + '</span>'
-      + (hasOverdue ? '<em class="todo-overdue">逾期 ' + pastDays + ' 天</em>' : '')
+      + (hasOverdue ? '<em class="todo-overdue" role="note" aria-label="该组有任务已逾期 ' + pastDays + ' 天">逾期 ' + pastDays + ' 天</em>' : '')
       + '<span class="todo-group-count">' + items.length + ' 项</span></div>'
       + '<div class="card flat todo-group-card">' + items.map((t) => taskRow(t, todayKey)).join('') + '</div>'
       + '</section>';
@@ -227,6 +229,9 @@ export function renderTodos(ctx) {
   let batchBtn = null;
   let visible = [];
   let visibleMap = new Map();
+  let disposed = false;    // 视图已离开：晚到的回调不再碰 DOM 与数据
+  let adding = false;      // 连点「+ 添加任务」只开一个弹层
+  let batchRunning = false;  // 批量完成 / 顺延 / 删除进行中，连点不重复执行
 
   const overview = todoOverview();
   const subjects = activeSubjects();
@@ -327,46 +332,69 @@ export function renderTodos(ctx) {
   }
 
   function batchComplete() {
+    if (batchRunning) return;
     const items = selectedItems((t) => !t.done);
     if (!items.length) { toast('选中的任务都已完成'); return; }
-    exitSelect();
-    const n = completeTodoOccurrences(items.map((t) => ({ id: t.id, date: t.occurrence })));
-    toast('已标记完成 ' + n + ' 项');
+    batchRunning = true;
+    try {
+      exitSelect();
+      const n = completeTodoOccurrences(items.map((t) => ({ id: t.id, date: t.occurrence })));
+      toast('已标记完成 ' + n + ' 项');
+    } finally {
+      batchRunning = false;
+    }
   }
 
   function batchSnooze() {
+    if (batchRunning) return;
     const items = selectedItems((t) => !t.done && t.occurrence <= todayKey);
     if (!items.length) { toast('选中任务里没有需要顺延的逾期任务'); return; }
-    exitSelect();
-    const n = rescheduleTodoOccurrences(items.map((t) => ({ id: t.id, date: t.occurrence })), todayKey);
-    toast('已顺延 ' + n + ' 项到今天');
+    batchRunning = true;
+    try {
+      exitSelect();
+      const n = rescheduleTodoOccurrences(items.map((t) => ({ id: t.id, date: t.occurrence })), todayKey);
+      toast('已顺延 ' + n + ' 项到今天');
+    } finally {
+      batchRunning = false;
+    }
   }
 
   async function batchDelete() {
+    if (batchRunning) return;
     const items = selectedItems();
     if (!items.length) return;
+    batchRunning = true;
     const ok = await confirmSheet({
       title: '删除这 ' + items.length + ' 项任务？',
       desc: '重复任务只跳过选中的那一天，不会删除整个系列。',
       okText: '删除', danger: true,
     });
-    if (!ok) return;
+    batchRunning = false;
+    if (!ok || disposed) return;
     exitSelect();
     const n = removeTodoOccurrences(items.map((t) => ({ id: t.id, date: t.occurrence })));
     toast('已删除 ' + n + ' 项任务');
   }
 
   async function snoozeAllOverdue() {
+    if (batchRunning) return;
     const items = overdueTodos(180).filter((t) => !t.done);
     if (!items.length) { toast('没有逾期任务'); return; }
+    batchRunning = true;
     const ok = await confirmSheet({
       title: '顺延全部逾期任务？',
       desc: '把 ' + items.length + ' 项逾期任务移到今天；重复任务只调整逾期的那一天。',
       okText: '顺延',
     });
-    if (!ok) return;
+    batchRunning = false;
+    if (!ok || disposed) return;
     const n = rescheduleTodoOccurrences(items.map((t) => ({ id: t.id, date: t.occurrence })), todayKey);
     toast('已顺延 ' + n + ' 项任务到今天');
+    // 顺延按钮在工具条里、不在 bodyEl 重绘范围内；逾期清空后同步摘掉，避免残留旧入口
+    if (!disposed && bodyEl) {
+      const stale = bodyEl.parentElement && bodyEl.parentElement.querySelector('[data-act="snooze-all"]');
+      if (stale) stale.remove();
+    }
   }
 
   function paint() {
@@ -413,11 +441,21 @@ export function renderTodos(ctx) {
       paint();
     });
     root.querySelector('[data-act="add"]').addEventListener('click', async () => {
-      const result = await openAddTask(todayKey);
-      if (!result) return;
-      const created = addTodo(result.text, todayKey, result.repeat, result.subjectId);
-      if (created && result.minutes) setTodoMinutes(created.id, result.minutes);
-      toast(result.repeat === 'none' ? '任务已添加' : '任务已添加 · ' + repeatLabel(result.repeat) + '重复');
+      if (adding || disposed) return;
+      adding = true;
+      try {
+        const result = await openAddTask(todayKey);
+        if (disposed) return;
+        if (!result) return;
+        const text = String(result.text || '').trim();
+        if (!text) return;   // 纯空白内容不建任务
+        const created = addTodo(text, todayKey, result.repeat, result.subjectId);
+        if (created && result.minutes) setTodoMinutes(created.id, result.minutes);
+        if (created) toast(result.repeat === 'none' ? '任务已添加' : '任务已添加 · ' + repeatLabel(result.repeat) + '重复');
+        else toast('任务没加上，内容不能为空');
+      } finally {
+        adding = false;
+      }
     });
 
     root.querySelector('#todo-batch').addEventListener('click', () => {
@@ -436,6 +474,7 @@ export function renderTodos(ctx) {
     if (snoozeAll) snoozeAll.addEventListener('click', snoozeAllOverdue);
 
     bodyEl.addEventListener('click', async (e) => {
+      if (disposed) return;
       const row = e.target instanceof Element ? e.target.closest('[data-occ]') : null;
       if (!row) return;
       if (selectMode) {
@@ -462,7 +501,7 @@ export function renderTodos(ctx) {
         if (!item) return;
         haptic();
         const result = await openEditTodoSheet(item);
-        if (!result) return;
+        if (!result || disposed) return;
         const updated = updateTodo(id, { text: result.text, subjectId: result.subjectId, minutes: result.minutes });
         if (!updated) { toast('任务保存失败'); return; }
         if (result.dateKey !== key && rescheduleTodoOccurrence(id, key, result.dateKey)) toast('任务已更新并改期');
@@ -474,6 +513,7 @@ export function renderTodos(ctx) {
         openRecordSheet({
           initial: { title: item.text, subjectId: item.subjectId || undefined, dateKey: key },
           onChange: () => {
+            if (disposed) return;
             setTodoDone(id, key, true);
             toast('已记一笔 · 任务完成 ✓');
           },
@@ -485,6 +525,7 @@ export function renderTodos(ctx) {
         }
         const item = findOccurrence(key, id);
         const choice = await openRepeatDeleteSheet(item ? item.text : '', rep, key);
+        if (disposed) return;
         if (choice === 'skip') {
           removeTodo(id, key);
           toast('已跳过这一天');
@@ -495,10 +536,20 @@ export function renderTodos(ctx) {
       }
     });
     paint();
+    ctx.onLeave(() => {
+      disposed = true;
+      adding = false;
+      batchRunning = false;
+      selected.clear();
+      bodyEl = null;    // 旧 #todos-body 节点将被替换，refresh() 不再误写
+      countEl = null;
+      batchBar = null;
+      batchBtn = null;
+    });
   }
 
   function refresh() {
-    if (bodyEl) paint();
+    if (!disposed && bodyEl) paint();
   }
 
   return { title: '任务中心', sub: '所有待办与逾期任务', html, mount, refresh };

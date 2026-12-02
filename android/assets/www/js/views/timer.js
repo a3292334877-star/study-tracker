@@ -5,7 +5,7 @@ import {
   getCycle, restartCycle,
 } from '../timer.js';
 import { getSubject, activeSubjects, setSetting } from '../store.js';
-import { esc, fmtClock, fmtMinShort, openSheet, closeSheet, toast, haptic, confirmSheet } from '../util.js';
+import { esc, fmtClock, fmtMinShort, openSheet, closeSheet, isSheetOpen, toast, haptic, confirmSheet } from '../util.js';
 import { openRecordSheet } from '../sheets.js';
 
 const R = 112;
@@ -79,6 +79,26 @@ export function renderTimer(ctx) {
   let unsub = null;
   let lastSig = '';
   let timerEls = null;
+  let onKeydown = null;
+  let lastTitle = '';
+
+  function syncTitle(t) {
+    const title = t.status === 'running'
+      ? `⏱ ${fmtClock(displayMs())} · 学习记录`
+      : '学习记录';
+    if (title !== lastTitle) {
+      document.title = title;
+      lastTitle = title;
+    }
+  }
+
+  function toggleTimer() {
+    const t = getTimer();
+    if (t.status === 'running') { pause(); return; }
+    requestNotifyPermission();
+    if (!t.subjectId && activeSubjects().length) setSubject(activeSubjects()[0].id);
+    start();
+  }
 
   function collectEls(root) {
     timerEls = {
@@ -114,6 +134,7 @@ export function renderTimer(ctx) {
       activeSubjects().length,
       cyc.enabled, cyc.round, cyc.focusMin, cyc.shortMin, cyc.longMin, cyc.roundsPerLong,
     ].join('|');
+    syncTitle(t);
     if (sig === lastSig) return;
     lastSig = sig;
     const { state: stateEl, prog: progEl, mainBtn, subName, subDot, hint: hintEl,
@@ -137,9 +158,15 @@ export function renderTimer(ctx) {
 
     modeBtns.forEach((b) => b.classList.toggle('on', b.dataset.mode === t.mode));
     presetBtns.forEach((b) => {
-      b.classList.toggle('on', Number(b.dataset.preset) * 60000 === t.targetMs && t.mode === 'focus' && t.style === 'down');
+      const selected = Number(b.dataset.preset) * 60000 === t.targetMs && t.mode === 'focus' && t.style === 'down';
+      b.classList.toggle('on', selected);
+      b.setAttribute('aria-pressed', selected ? 'true' : 'false');
     });
-    root.querySelectorAll('[data-style]').forEach((b) => b.classList.toggle('on', b.dataset.style === t.style));
+    root.querySelectorAll('[data-style]').forEach((b) => {
+      const selected = b.dataset.style === t.style;
+      b.classList.toggle('on', selected);
+      b.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    });
 
     segEl.style.display = t.mode === 'focus' && !cyc.enabled ? '' : 'none';
     segEl.querySelectorAll('[data-style]').forEach((b) => {
@@ -210,12 +237,18 @@ export function renderTimer(ctx) {
 
     root.querySelector('#btn-main').addEventListener('click', () => {
       haptic();
-      const t = getTimer();
-      if (t.status === 'running') { pause(); return; }
-      requestNotifyPermission();
-      if (!t.subjectId && activeSubjects().length) setSubject(activeSubjects()[0].id);
-      start();
+      toggleTimer();
     });
+
+    onKeydown = (event) => {
+      if (event.code !== 'Space' || event.repeat || event.altKey || event.ctrlKey || event.metaKey || isSheetOpen()) return;
+      const target = event.target;
+      if (target && (target.closest('input, textarea, select, button, [contenteditable="true"]') || target.isContentEditable)) return;
+      event.preventDefault();
+      haptic();
+      toggleTimer();
+    };
+    document.addEventListener('keydown', onKeydown);
 
     root.querySelector('#btn-reset').addEventListener('click', async () => {
       const t = getTimer();
@@ -365,6 +398,9 @@ export function renderTimer(ctx) {
     mount,
     cleanup: () => {
       if (unsub) { unsub(); unsub = null; }
+      if (onKeydown) { document.removeEventListener('keydown', onKeydown); onKeydown = null; }
+      document.title = '学习记录';
+      lastTitle = '';
       timerEls = null;
     },
   };

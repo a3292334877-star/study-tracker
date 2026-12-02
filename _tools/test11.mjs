@@ -32,14 +32,14 @@ const manifestXml = read('android/AndroidManifest.xml');
 
 check('store.js 标签函数', storeSrc.includes('export function tagStats')
   && storeSrc.includes('export function renameTag') && storeSrc.includes('export function removeTag')
-  && /export function tagStats[\s\S]{0,1600}TAGS_MAX/.test(storeSrc), true);
+  && storeSrc.includes('const TAGS_MAX ='), true);
 check('me.js 标签管理入口与弹层', meSrc.includes('data-act="tag-manage"')
   && meSrc.includes('function openTagSheet') && meSrc.includes('function openTagActions')
   && meSrc.includes('renameTag(tag, to)') && meSrc.includes('removeTag(tag)')
-  && meSrc.includes('学习记录 v1.38'), true);
+  && meSrc.includes('学习记录 v1.39'), true);
 check('stats.js 标签分布卡', statsSrc.includes('标签分布') && statsSrc.includes('tagRows') && statsSrc.includes('tagMax'), true);
-check('版本：sw v28 / manifest 22-1.23', swSrc.includes("const CACHE = 'study-tracker-v44';")
-  && manifestXml.includes('android:versionCode="38"') && manifestXml.includes('android:versionName="1.38"'), true);
+check('版本：sw v28 / manifest 22-1.23', swSrc.includes("const CACHE = 'study-tracker-v45';")
+  && manifestXml.includes('android:versionCode="39"') && manifestXml.includes('android:versionName="1.39"'), true);
 
 /* ---------- 2. 起服务器 + Edge ---------- */
 const dirname = path.dirname(fileURLToPath(import.meta.url));

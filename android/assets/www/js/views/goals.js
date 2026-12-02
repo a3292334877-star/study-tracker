@@ -34,18 +34,30 @@ function bar(pct) {
   return '<div class="goal-bar"><i style="width:' + w + '%"></i></div>';
 }
 
+function finiteMin(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+}
+
+function pctText(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 0;
+}
+
 function targetText(minutes, hours) {
-  if (!(minutes > 0)) return '不设目标';
-  if (!hours) return fmtMinShort(minutes);
-  const h = minutes / 60;
+  const safeMinutes = finiteMin(minutes);
+  if (!safeMinutes) return '不设目标';
+  if (!hours) return fmtMinShort(safeMinutes);
+  const h = safeMinutes / 60;
   return (Math.round(h * 10) / 10) + ' 小时';
 }
 
 function goalCard(key, icon, title, m, note, stateOverride) {
   const has = m.target > 0;
   const stateText = stateOverride || (has ? (m.met ? '已达成' : '还差 ' + fmtMinShort(m.remaining)) : '还没设目标');
-  return '<button class="card goal-card" type="button" data-goal-edit="' + key + '" data-goal-card="' + key + '">'
-    + '<div class="goal-card-top"><span class="goal-emoji">' + icon + '</span><span class="goal-card-title">' + title + '</span><b class="goal-card-pct">' + (has ? m.pct : 0) + '%</b></div>'
+  const pct = pctText(m.pct);
+  return '<button class="card goal-card" type="button" data-goal-edit="' + key + '" data-goal-card="' + key + '" aria-label="' + title + '：' + stateText + '，点击调整">'
+    + '<div class="goal-card-top"><span class="goal-emoji">' + icon + '</span><span class="goal-card-title">' + title + '</span><b class="goal-card-pct">' + (has ? pct : 0) + '%</b></div>'
     + bar(has ? m.pct : 0)
     + '<div class="goal-card-sub">' + (has ? fmtMinShort(m.actual) + ' / ' + fmtMinShort(m.target) : '点此设置目标') + '</div>'
     + '<div class="goal-card-note">' + stateText + (note ? ' · ' + note : '') + '</div>'
@@ -57,26 +69,27 @@ function subjectGoalRow(r) {
   const meta = has
     ? fmtMinShort(r.min) + ' / ' + fmtMinShort(r.goal) + (r.met ? ' · 已达成' : '')
     : (r.min > 0 ? '本周 ' + fmtMinShort(r.min) + ' · 未设目标' : '本周还没有记录');
-  return '<button class="goal-sub-row' + (r.met ? ' is-met' : '') + '" type="button" data-subject-goal="' + esc(r.id) + '">'
+  return '<button class="goal-sub-row' + (r.met ? ' is-met' : '') + '" type="button" data-subject-goal="' + esc(r.id) + '" aria-label="' + esc(r.name) + '：' + meta + '，点击调整每周目标">'
     + '<span class="goal-sub-dot" style="background:' + r.color + '">' + r.emoji + '</span>'
     + '<span class="goal-sub-main">'
-    + '<span class="goal-sub-top"><span class="goal-sub-name">' + esc(r.name) + '</span><b class="goal-sub-val">' + (has ? r.pct + '%' : '设目标') + '</b></span>'
+    + '<span class="goal-sub-top"><span class="goal-sub-name">' + esc(r.name) + '</span><b class="goal-sub-val">' + (has ? pctText(r.pct) + '%' : '设目标') + '</b></span>'
     + bar(has ? r.pct : 0)
     + '<span class="goal-sub-meta">' + meta + '</span>'
     + '</span></button>';
 }
 
 function weekRow(w) {
-  return '<div class="goal-week-row' + (w.met ? ' is-met' : '') + (w.current ? ' is-current' : '') + '" data-goal-week="' + w.startKey + '">'
+  const label = w.label + ' · ' + fmtMinShort(w.actual) + (w.target > 0 ? ' · 目标 ' + fmtMinShort(w.target) + ' · ' + pctText(w.pct) + '%' : ' · 未设目标');
+  return '<div class="goal-week-row' + (w.met ? ' is-met' : '') + (w.current ? ' is-current' : '') + '" data-goal-week="' + w.startKey + '" tabindex="0" role="button" aria-label="' + label + '">'
     + '<span class="goal-week-label">' + w.label + '</span>'
-    + '<div class="goal-bar"><i style="width:' + w.pct + '%"></i></div>'
+    + '<div class="goal-bar"><i style="width:' + pctText(w.pct) + '%"></i></div>'
     + '<span class="goal-week-actual">' + fmtMinShort(w.actual) + '</span>'
-    + '<span class="goal-week-pct">' + (w.target > 0 ? w.pct + '%' : '—') + '</span>'
+    + '<span class="goal-week-pct">' + (w.target > 0 ? pctText(w.pct) + '%' : '—') + '</span>'
     + '</div>';
 }
 
 function settingRow(key, icon, title, sub, value, hours) {
-  return '<button class="row goal-setting-row" type="button" data-goal-set="' + key + '">'
+  return '<button class="row goal-setting-row" type="button" data-goal-set="' + key + '" aria-label="调整' + title + '：' + targetText(value, hours) + '">'
     + '<div class="row-ic">' + icon + '</div>'
     + '<div class="row-main"><div class="row-title">' + title + '</div><div class="row-sub">' + sub + '</div></div>'
     + '<div class="row-val">' + targetText(value, hours) + '</div>'
@@ -91,6 +104,7 @@ export function renderGoals(ctx) {
   const metWeeks = weeks.filter((w) => w.met).length;
   const subGoals = subjectGoalOverview();
   const plan = goalPlanTasks();
+  const weeklyPct = pctText(weekly.pct);
   const paceText = weekly.target > 0
     ? (weekly.met
       ? '本周目标已达成，按当前节奏保持就好'
@@ -101,11 +115,11 @@ export function renderGoals(ctx) {
   const html = `
     <section class="hero goals-hero fade-in">
       <div class="hero-label">本周目标</div>
-      <div class="hero-value"><b data-goal-weekly-pct>${weekly.pct}</b><span>%</span></div>
+      <div class="hero-value"><b data-goal-weekly-pct>${weeklyPct}</b><span>%</span></div>
       <div class="hero-sub">${weekly.target > 0
         ? fmtMinShort(weekly.actual) + ' / ' + fmtMinShort(weekly.target) + (weekly.met ? ' · 已达成' : ' · 还差 ' + fmtMinShort(weekly.remaining))
         : '还没有设置每周目标，点下面调整'}</div>
-      <div class="hero-bar"><i style="width:${weekly.target > 0 ? weekly.pct : 0}%"></i></div>
+      <div class="hero-bar"><i style="width:${weekly.target > 0 ? weeklyPct : 0}%"></i></div>
       <div class="hero-foot">
         <span>${weekRange(weekly.startKey, weekly.endKey)} · 还剩 ${weekly.daysLeft} 天</span>
         <button type="button" class="hero-link" data-goal-edit="weeklyGoalMin">调整 →</button>
@@ -114,7 +128,7 @@ export function renderGoals(ctx) {
     </section>
 
     <section class="goal-duo fade-in">
-      ${goalCard('dailyGoalMin', '☀️', '今日目标', daily, '完成度 ' + daily.pct + '%', daily.met ? '已达成' : (daily.target > 0 ? '今天还需 ' + fmtMinShort(daily.remaining) : '还没设目标'))}
+      ${goalCard('dailyGoalMin', '☀️', '今日目标', daily, '完成度 ' + pctText(daily.pct) + '%', daily.met ? '已达成' : (daily.target > 0 ? '今天还需 ' + fmtMinShort(daily.remaining) : '还没设目标'))}
       ${goalCard('monthlyGoalMin', '🗓️', '本月目标', monthly, '剩 ' + monthly.daysLeft + ' 天' + (monthly.remaining > 0 ? ' · 每天约 ' + fmtMinShort(monthly.needPerDay) : ' · 已达成'), monthly.met ? '已达成' : (monthly.target > 0 ? '还差 ' + fmtMinShort(monthly.remaining) : '还没设目标'))}
     </section>
 
@@ -130,7 +144,9 @@ export function renderGoals(ctx) {
         ? `<p class="hint">按本周各科目标，还差 ${fmtMinShort(plan.total)}，可拆成未来 ${plan.daysLeft} 天的每日任务。</p>
           <div class="goal-plan-list">
             ${plan.subjects.map((s) => {
-              const perDay = plan.daysLeft > 0 ? Math.ceil(s.remaining / plan.daysLeft) : s.remaining;
+              const daysLeft = Math.max(1, finiteMin(plan.daysLeft));
+              const remaining = finiteMin(s.remaining);
+              const perDay = Math.ceil(remaining / daysLeft);
               return '<div class="goal-plan-row"><span class="goal-plan-dot" style="background:' + s.color + '">' + s.emoji + '</span><span class="goal-plan-name">' + esc(s.name) + '</span><span class="goal-plan-gap">还差 ' + fmtMinShort(s.remaining) + ' · 每天 ' + fmtMinShort(perDay) + '</span></div>';
             }).join('')}
           </div>
@@ -148,8 +164,11 @@ export function renderGoals(ctx) {
 
     <section class="card fade-in">
       <div class="card-title"><h3>每日达标</h3><span class="more">最近 12 周 · ${dailyHist.hits} 天</span></div>
-      <div class="goal-heat" role="img" aria-label="最近 12 周每日目标达成情况">
-        ${dailyHist.cells.map((c) => '<span class="goal-day l' + c.level + (c.future ? ' future' : '') + '" data-day="' + c.key + '" title="' + c.key + ' · ' + fmtMinShort(c.minutes) + '"></span>').join('')}
+      <div class="goal-heat" role="group" aria-label="最近 12 周每日目标达成情况">
+        ${dailyHist.cells.map((c) => {
+          const label = c.key + ' · ' + fmtMinShort(c.minutes) + (c.future ? ' · 未来日期' : daily.target > 0 ? (c.minutes >= daily.target ? ' · 已达标' : ' · 未达标') : ' · 未设每日目标');
+          return '<span class="goal-day l' + c.level + (c.future ? ' future' : '') + '" data-day="' + c.key + '" title="' + c.key + ' · ' + fmtMinShort(c.minutes) + '" tabindex="0" role="button" aria-label="' + label + '"' + (c.future ? ' aria-disabled="true"' : '') + '></span>';
+        }).join('')}
       </div>
       <p class="goal-legend"><span>少</span><i class="goal-day l1"></i><i class="goal-day l2"></i><i class="goal-day l3"></i><span>多 / 达成</span></p>
       <p class="hint">颜色越深表示当天离每日目标越近，达到目标即点亮。</p>
@@ -165,16 +184,43 @@ export function renderGoals(ctx) {
   `;
 
   function mount(root) {
-    root.querySelectorAll('[data-goal-edit], [data-goal-set]').forEach((el) => {
-      el.addEventListener('click', () => openGoalSheet(el.dataset.goalEdit || el.dataset.goalSet, ctx));
+    const onClick = (event) => {
+      const goal = event.target.closest('[data-goal-edit], [data-goal-set]');
+      if (goal && root.contains(goal)) { openGoalSheet(goal.dataset.goalEdit || goal.dataset.goalSet, ctx); return; }
+      const subject = event.target.closest('[data-subject-goal]');
+      if (subject && root.contains(subject)) { openSubjectGoalSheet(subject.dataset.subjectGoal, ctx); return; }
+      const week = event.target.closest('[data-goal-week]');
+      if (week && root.contains(week)) {
+        haptic();
+        toast(week.getAttribute('aria-label'));
+        return;
+      }
+      const day = event.target.closest('[data-day]');
+      if (day && root.contains(day)) {
+        if (day.getAttribute('aria-disabled') === 'true') return;
+        haptic();
+        toast(day.getAttribute('aria-label'));
+        return;
+      }
+      const action = event.target.closest('[data-act]');
+      if (!action || !root.contains(action)) return;
+      if (action.dataset.act === 'goal-plan') openGoalPlanSheet(ctx);
+      else if (action.dataset.act === 'goal-calendar') { haptic(); ctx.go('#/calendar?view=goal'); }
+    };
+    const onKeydown = (event) => {
+      if ((event.key !== 'Enter' && event.code !== 'Space') || event.repeat) return;
+      const item = event.target.closest('[data-goal-week], [data-day]');
+      if (!item || !root.contains(item)) return;
+      if (item.getAttribute('aria-disabled') === 'true') return;
+      event.preventDefault();
+      item.click();
+    };
+    root.addEventListener('click', onClick);
+    root.addEventListener('keydown', onKeydown);
+    ctx.onLeave(() => {
+      root.removeEventListener('click', onClick);
+      root.removeEventListener('keydown', onKeydown);
     });
-    root.querySelectorAll('[data-subject-goal]').forEach((el) => {
-      el.addEventListener('click', () => openSubjectGoalSheet(el.dataset.subjectGoal, ctx));
-    });
-    const planBtn = root.querySelector('[data-act="goal-plan"]');
-    if (planBtn) planBtn.addEventListener('click', () => openGoalPlanSheet(ctx));
-    const calBtn = root.querySelector('[data-act="goal-calendar"]');
-    if (calBtn) calBtn.addEventListener('click', () => { haptic(); ctx.go('#/calendar?view=goal'); });
   }
 
   return { title: '学习目标', sub: '看见每天的积累', html, mount };
@@ -210,7 +256,7 @@ function openGoalSheet(key, ctx) {
     });
     sheet.querySelector('[data-act="cancel"]').addEventListener('click', closeSheet);
     sheet.querySelector('[data-act="ok"]').addEventListener('click', () => {
-      const v = Number(input.value);
+      const v = input.value.trim() === '' ? NaN : Number(input.value);
       if (!Number.isFinite(v) || v < cfg.min || v > cfg.max) {
         toast('请输入 ' + cfg.min + ' - ' + cfg.max + ' ' + cfg.unit);
         return;
@@ -253,7 +299,7 @@ function openSubjectGoalSheet(id, ctx) {
     });
     sheet.querySelector('[data-act="cancel"]').addEventListener('click', closeSheet);
     sheet.querySelector('[data-act="ok"]').addEventListener('click', () => {
-      const v = Number(input.value);
+      const v = input.value.trim() === '' ? NaN : Number(input.value);
       if (!Number.isFinite(v) || v < 0 || v > 80) {
         toast('请输入 0 - 80 小时');
         return;

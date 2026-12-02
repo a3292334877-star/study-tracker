@@ -30,10 +30,10 @@ check('批量条 hidden 的 CSS 修复已落地',
 check('批量条默认 hidden 且由 selectMode 控制',
   logSrc.includes('id="batch-bar" hidden') && logSrc.includes('batchBar.hidden = !selectMode'), true);
 check('版本：sw v36 / manifest 30-1.30.1 / 页脚 v1.30.1',
-  swSrc.includes("const CACHE = 'study-tracker-v44';")
-    && manifestXml.includes('android:versionCode="38"')
-    && manifestXml.includes('android:versionName="1.38"')
-    && meSrc.includes('学习记录 v1.38'), true);
+  swSrc.includes("const CACHE = 'study-tracker-v45';")
+    && manifestXml.includes('android:versionCode="39"')
+    && manifestXml.includes('android:versionName="1.39"')
+    && meSrc.includes('学习记录 v1.39'), true);
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const server = spawn(process.execPath, [path.join(dirname, 'server.mjs'), ROOT, String(PORT)], { stdio: 'ignore' });

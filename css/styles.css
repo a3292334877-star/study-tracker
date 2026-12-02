@@ -288,6 +288,11 @@ button.chart-col:active .chart-bar{filter:brightness(.94)}
 }
 .input:focus{border-color:var(--primary);background:var(--surface)}
 .input::placeholder{color:var(--text-3);font-weight:400}
+.input.is-invalid,.input[aria-invalid="true"]{border-color:var(--danger);background:var(--surface)}
+.input.is-invalid:focus,.input[aria-invalid="true"]:focus{
+  border-color:var(--danger);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--danger) 22%,transparent);
+}
 .swatches{display:flex;flex-wrap:wrap;gap:11px}
 .swatch{width:34px;height:34px;border-radius:50%;border:2.5px solid transparent;transition:.16s;position:relative}
 .swatch.on{border-color:var(--text);transform:scale(1.06)}
@@ -442,7 +447,7 @@ button.chart-col:active .chart-bar{filter:brightness(.94)}
 /* ---------- 无障碍 / 搜索高亮（v1.4） ---------- */
 .sr-only{
   position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
-  clip:rect(0 0 0 0);white-space:nowrap;border:0;
+  clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0;
 }
 mark.hl{
   background:linear-gradient(180deg,transparent 55%,#fde68a 55%);
@@ -453,4 +458,5 @@ mark.hl{
   color:#fff;
 }
 :focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+[data-theme="dark"] :focus-visible{outline:2px solid var(--primary-2);outline-offset:2px}
 .sheet[role="dialog"]:focus{outline:none}

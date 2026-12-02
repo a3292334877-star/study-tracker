@@ -564,7 +564,7 @@ export function sessionsOfDay(key = dateKey()) {
    opts: { q, subjectId, tag, fromKey, toKey, offset, limit }；limit<=0 表示不分页
    返回 { items, total, totalMin, hasMore }，total/totalMin 始终是全量口径 */
 export function querySessions({
-  q = '', subjectId = null, tag = null, fromKey = null, toKey = null, offset = 0, limit = 0,
+  q = '', subjectId = null, tag = null, fromKey = null, toKey = null, hasNote = false, offset = 0, limit = 0,
 } = {}) {
   const kw = String(q || '').trim().toLowerCase();
   const tagKey = tag ? String(tag).trim() : '';
@@ -577,6 +577,7 @@ export function querySessions({
   const hits = allSessions().filter((s) => {
     if (subjectId && s.subjectId !== subjectId) return false;
     if (tagKey && !(Array.isArray(s.tags) && s.tags.includes(tagKey))) return false;
+    if (hasNote && !hasReviewNote(s)) return false;
     if (from !== null && s.end < from) return false;
     if (to !== null && s.end > to) return false;
     if (!kw) return true;
@@ -609,6 +610,27 @@ export function allTags() {
 export function tagStats() {
   return aggregates().tags.map((row) => ({ ...row }))
     .sort((a, b) => b.count - a.count || b.minutes - a.minutes || (a.tag < b.tag ? -1 : 1));
+}
+
+export function batchAddTag(ids, tag) {
+  const nextTag = normTags([tag])[0];
+  if (!nextTag) return 0;
+  const set = new Set((Array.isArray(ids) ? ids : [ids])
+    .filter((id) => id !== null && id !== undefined)
+    .map(String));
+  if (!set.size) return 0;
+  const changes = [];
+  state.sessions.forEach((s) => {
+    if (!set.has(String(s.id))) return;
+    const cur = normTags(s.tags || []);
+    const next = normTags([...(s.tags || []), nextTag]);
+    if (!cur.includes(nextTag) && next.includes(nextTag)) changes.push({ session: s, next });
+  });
+  if (!changes.length) return 0;
+  saveBackupSnapshot('pre-batch');
+  changes.forEach(({ session, next }) => { session.tags = next; });
+  commit();
+  return changes.length;
 }
 
 /* v1.10：把标签 from 改为 to（to 已存在即合并）。记录与模板一起改，返回受影响记录数 */
@@ -2071,9 +2093,11 @@ export function reviewInfo(session, now = Date.now()) {
   const mem = reviewEntry(session.id) || {};
   const count = Math.max(0, Math.round(Number(mem.count) || 0));
   const lastAt = Number(mem.lastAt) || 0;
+  const snoozeUntil = Number(mem.snoozeUntil) || 0;
   const anchor = lastAt || Number(session.end) || now;
   const intervalDays = REVIEW_INTERVALS[Math.min(count, REVIEW_INTERVALS.length - 1)];
-  const dueAt = anchor + intervalDays * REVIEW_DAY_MS;
+  const baseDueAt = anchor + intervalDays * REVIEW_DAY_MS;
+  const dueAt = Math.max(baseDueAt, snoozeUntil);
   return { count, lastAt, intervalDays, dueAt, due: now >= dueAt };
 }
 
@@ -2126,6 +2150,21 @@ export function markReviewed(id, now = Date.now()) {
   state.memory[id] = {
     count: Math.max(0, Math.round(Number(mem.count) || 0)) + 1,
     lastAt: now,
+  };
+  commit();
+  return reviewInfo(session, now);
+}
+
+export function snoozeReview(id, days = 1, now = Date.now()) {
+  const session = getSession(id);
+  if (!session || !hasReviewNote(session)) return null;
+  const stepDays = Math.max(1, Math.round(Number(days) || 1));
+  const snoozeUntil = now + stepDays * REVIEW_DAY_MS;
+  const mem = reviewEntry(id) || { count: 0, lastAt: 0 };
+  state.memory[id] = {
+    count: Math.max(0, Math.round(Number(mem.count) || 0)),
+    lastAt: Number(mem.lastAt) || 0,
+    snoozeUntil,
   };
   commit();
   return reviewInfo(session, now);

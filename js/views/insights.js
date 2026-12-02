@@ -10,6 +10,10 @@ const RANGES = [
 ];
 const WEEK = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
+function isActivationKey(event) {
+  return event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar';
+}
+
 function hourBandText(h) {
   if (h < 5) return '凌晨';
   if (h < 9) return '清晨';
@@ -36,15 +40,47 @@ function deltaInfo(s) {
 
 function barColumns(bars, peakIdx, floor, labelOf) {
   const max = Math.max(floor, ...bars);
+  const describe = (i, value) => labelOf.title(i, value);
   return bars.map((m, i) => {
     const pct = Math.max(m ? 4 : 2, Math.round((m / max) * 100));
-    return '<div class="chart-col" title="' + labelOf.title(i, m) + '">'
+    const label = describe(i, m);
+    return '<div class="chart-col" role="button" tabindex="0" title="' + label + '" aria-label="' + label + '">'
       + '<div class="chart-bar' + (m ? ' has' : '') + '" style="height:' + pct + '%"></div>'
       + '<div class="chart-lbl' + (i === peakIdx ? ' on' : '') + '">' + labelOf.label(i) + '</div></div>';
   }).join('');
 }
 
 export function renderInsights(ctx) {
+  let disposed = false;
+  const unbinders = [];
+
+  function bindRangeEvents(root) {
+    const onClick = (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const button = target && target.closest('[data-range]');
+      if (button) ctx.go('#/insights?range=' + button.dataset.range);
+    };
+    const onKeydown = (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const button = target && target.closest('[data-range]');
+      if (!button || !isActivationKey(event)) return;
+      event.preventDefault();
+      ctx.go('#/insights?range=' + button.dataset.range);
+    };
+    root.addEventListener('click', onClick);
+    root.addEventListener('keydown', onKeydown);
+    unbinders.push(() => {
+      root.removeEventListener('click', onClick);
+      root.removeEventListener('keydown', onKeydown);
+    });
+  }
+
+  function cleanup() {
+    disposed = true;
+    unbinders.forEach((unbind) => unbind());
+    unbinders.length = 0;
+  }
+
   const raw = String(ctx.query.range || '30');
   const range = RANGES.find((r) => r.key === raw) || RANGES[0];
   const s = insightsSummary(range.days);
@@ -59,11 +95,8 @@ export function renderInsights(ctx) {
         + '<section class="card fade-in" id="insights-empty"><div class="empty"><span class="em">🧭</span>'
         + '<p>这段时间还没有学习记录<br/>记几次之后，这里会告诉你自己的学习节奏。</p>'
         + '<a class="btn primary" href="#/log">去记一笔</a></div></section>',
-      mount(root) {
-        root.querySelectorAll('[data-range]').forEach((b) => {
-          b.addEventListener('click', () => ctx.go('#/insights?range=' + b.dataset.range));
-        });
-      },
+      mount: bindRangeEvents,
+      cleanup,
     };
   }
 
@@ -140,16 +173,13 @@ export function renderInsights(ctx) {
     + '<div class="card-title"><h3>给你的观察</h3><span class="more">基于这段时间的数据</span></div>'
     + '<ul class="insight-observe">' + observeHTML + '</ul>'
     + '</section>'
-    + '<p class="insight-foot"><a href="#/stats">查看完整统计 →</a></p>';
+    + '<p class="insight-foot"><a href="#/stats" aria-label="查看完整统计">查看完整统计 →</a></p>';
 
   return {
     title,
     sub,
     html,
-    mount(root) {
-      root.querySelectorAll('[data-range]').forEach((b) => {
-        b.addEventListener('click', () => ctx.go('#/insights?range=' + b.dataset.range));
-      });
-    },
+    mount: bindRangeEvents,
+    cleanup,
   };
 }

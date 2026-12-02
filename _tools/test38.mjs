@@ -38,11 +38,11 @@ check('自定义范围弹层有开始 / 结束日期与快捷预设',
 check('自定义范围弹层样式',
   cssSrc.includes('.range-quick') && cssSrc.includes('.range-fields')
     && cssSrc.includes('grid-template-columns:1fr 1fr'), true);
-check('版本：sw v44 / manifest 38-1.38 / 页脚 v1.38',
-  swSrc.includes("const CACHE = 'study-tracker-v44';")
-    && manifestXml.includes('android:versionCode="38"')
-    && manifestXml.includes('android:versionName="1.38"')
-    && meSrc.includes('学习记录 v1.38'), true);
+check('版本：sw v45 / manifest 39-1.39 / 页脚 v1.39',
+  swSrc.includes("const CACHE = 'study-tracker-v45';")
+    && manifestXml.includes('android:versionCode="39"')
+    && manifestXml.includes('android:versionName="1.39"')
+    && meSrc.includes('学习记录 v1.39'), true);
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const server = spawn(process.execPath, [path.join(dirname, 'server.mjs'), ROOT, String(PORT)], { stdio: 'ignore' });
@@ -89,19 +89,18 @@ const seed = await evaluate(
   + ' const s1 = st.addSubject({ name: "数学", emoji: "📐" });'
   + ' const s2 = st.addSubject({ name: "英语", emoji: "📖" });'
   + ' const now = new Date(); const y = now.getFullYear(); const m = now.getMonth();'
-  + ' const ts = (dt) => new Date(dt.getFullYear(), dt.getMonth(), dt.getDate(), 20, 0, 0, 0).getTime();'
   + ' const today = st.dateKey(now);'
-  + ' const d3 = new Date(y, m, now.getDate() - 3);'
+  + ' const recent = now.getDate() >= 4 ? new Date(y, m, now.getDate() - 3) : now;'
   + ' const lm15 = new Date(y, m - 1, 15);'
   + ' const tm10 = new Date(y, m - 2, 10);'
   + ' const ly20 = new Date(y - 1, 11, 20);'
-  + ' const add = (title, minutes, dt, sid) => st.addSession({ subjectId: sid, title: title, minutes: minutes, end: ts(dt) });'
+  + ' const add = (title, minutes, dt, sid, hour = 20) => st.addSession({ subjectId: sid, title: title, minutes: minutes, end: new Date(dt.getFullYear(), dt.getMonth(), dt.getDate(), hour, 0, 0, 0).getTime() });'
   + ' add("今天记录", 10, now, s1.id);'
-  + ' add("三天前记录", 20, d3, s2.id);'
+  + ' add("近期记录", 20, recent, s2.id, recent.getTime() === now.getTime() ? 12 : 20);'
   + ' add("上月记录", 30, lm15, s1.id);'
   + ' add("两月前记录", 40, tm10, s2.id);'
   + ' add("去年记录", 50, ly20, s1.id);'
-  + ' return { today: today, d3: st.dateKey(d3), lm15: st.dateKey(lm15), tm10: st.dateKey(tm10), ly20: st.dateKey(ly20), y: String(y), m: String(m + 1), math: s1.id, en: s2.id };'
+  + ' return { today: today, recent: st.dateKey(recent), lm15: st.dateKey(lm15), tm10: st.dateKey(tm10), ly20: st.dateKey(ly20), y: String(y), m: String(m + 1), math: s1.id, en: s2.id };'
   + '})()',
   true
 );
@@ -137,7 +136,7 @@ check('应用上月范围后结果与选中态正确', applied && applied.count 
 
 await evaluate('(function(){ document.querySelector("[data-filter=custom]").click(); return "ok"; })()');
 await sleep(500);
-await evaluate('(function(){ const f = document.querySelector("#range-from"); const t = document.querySelector("#range-to"); f.value = "' + seed.today + '"; t.value = "' + seed.d3 + '"; document.querySelector("#sheet [data-act=apply]").click(); return "ok"; })()');
+await evaluate('(function(){ const f = document.querySelector("#range-from"); const t = document.querySelector("#range-to"); f.value = "' + seed.today + '"; t.value = "' + seed.lm15 + '"; document.querySelector("#sheet [data-act=apply]").click(); return "ok"; })()');
 await sleep(500);
 const invalid = await evaluate('(function(){ const s = document.querySelector("#sheet"); return { visible: s ? !s.hidden : false, toast: document.querySelector("#toast").textContent.trim(), count: document.querySelector("#log-count").textContent.trim() }; })()');
 check('开始晚于结束时提示且不应用', invalid && invalid.visible === true && invalid.toast === '开始日期不能晚于结束日期' && invalid.count === '找到 1 条 · 合计 30分', invalid);

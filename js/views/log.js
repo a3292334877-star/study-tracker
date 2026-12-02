@@ -1,7 +1,7 @@
 /* 记录视图：全部学习记录的时间线 + 搜索 / 科目 / 标签筛选
    这是 App 的核心页面 —— 回看「我学过什么」
    v1.4：分页加载（每页 50 条）、科目与标签筛选、关键词高亮 */
-import { querySessions, allTags, groupByDay, getState, getSubject, removeSessions, updateSession } from '../store.js';
+import { querySessions, allTags, groupByDay, getState, getSubject, removeSessions, updateSession, batchAddTag } from '../store.js';
 import {
   esc, fmtMinShort, hhmm, relativeDay, weekdayCN, dateKey, addDays, haptic,
   openSheet, closeSheet, confirmSheet, toast,
@@ -111,6 +111,7 @@ function readInitialQuery(query) {
     subjectId: q.subject ? String(q.subject) : null,
     tag: q.tag ? String(q.tag) : null,
     query: q.q ? String(q.q).trim() : '',
+    hasNote: q && (q.hasNote === '1' || q.hasNote === 'true'),
   };
 }
 
@@ -159,6 +160,10 @@ export function renderLog(ctx) {
       ${subjectRail()}
 
       ${tagRail()}
+
+      <div class="log-rail log-note-rail" role="group" aria-label="心得筛选">
+        <button class="chip log-chip${initialQuery.hasNote ? ' on' : ''}" type="button" id="log-has-note" data-act="has-note" aria-pressed="${initialQuery.hasNote ? 'true' : 'false'}">📝 仅看有心得</button>
+      </div>
     </div>
 
     <div class="log-toolbar fade-in">
@@ -181,6 +186,7 @@ export function renderLog(ctx) {
       <button class="chip log-chip" type="button" id="batch-all">全选</button>
       <span class="batch-count" id="batch-count" aria-live="polite">已选 0 条</span>
       <button class="chip log-chip" type="button" id="batch-subject" disabled>改科目</button>
+      <button class="chip log-chip" type="button" id="batch-tag" disabled>加标签</button>
       <button class="chip log-chip batch-danger" type="button" id="batch-del" disabled>删除</button>
       <button class="chip log-chip" type="button" id="batch-done">完成</button>
     </div>
@@ -205,6 +211,7 @@ export function renderLog(ctx) {
     let query = initialQuery.query;         // 搜索词
     let subjectId = initialQuery.subjectId;   // 科目筛选
     let tag = initialQuery.tag;         // 标签筛选
+    let hasNote = initialQuery.hasNote; // 仅看有心得
     // URL 里带过来的科目 / 标签可能已被删除，忽略掉，不显示空结果
     if (subjectId && !(getState().subjects || []).some((s) => s.id === subjectId)) subjectId = null;
     if (tag) {
@@ -223,6 +230,7 @@ export function renderLog(ctx) {
     const batchBtn = root.querySelector('#log-batch');
     const batchDel = root.querySelector('#batch-del');
     const batchSubject = root.querySelector('#batch-subject');
+    const batchTag = root.querySelector('#batch-tag');
 
     /* 时间范围 → 日期键 */
     function rangeKeys() {
@@ -239,11 +247,11 @@ export function renderLog(ctx) {
 
     function params(offset, limit = PAGE) {
       const { fromKey = null, toKey = null } = rangeKeys();
-      return { q: query, subjectId, tag, fromKey, toKey, offset, limit };
+      return { q: query, subjectId, tag, hasNote, fromKey, toKey, offset, limit };
     }
 
     function isFiltered() {
-      return Boolean(query || subjectId || tag) || range !== 'all';
+      return Boolean(query || subjectId || tag || hasNote) || range !== 'all';
     }
 
     /* ---------- 统计行 ---------- */
@@ -418,17 +426,25 @@ export function renderLog(ctx) {
       });
     }
 
+    function syncHasNote() {
+      const btn = root.querySelector('#log-has-note');
+      btn.classList.toggle('on', hasNote);
+      btn.setAttribute('aria-pressed', hasNote ? 'true' : 'false');
+    }
+
     function clearFilters() {
       query = '';
       input.value = '';
       subjectId = null;
       tag = null;
+      hasNote = false;
       range = 'all';
       customFrom = '';
       customTo = '';
       syncRange();
       syncRail('subject');
       syncRail('tag');
+      syncHasNote();
       paint();
       input.focus();
     }
@@ -518,6 +534,7 @@ export function renderLog(ctx) {
       batchCount.textContent = `已选 ${selected.size} 条`;
       batchDel.disabled = !selected.size;
       batchSubject.disabled = !selected.size;
+      batchTag.disabled = !selected.size;
     }
 
     function enterSelect() {
@@ -565,6 +582,40 @@ export function renderLog(ctx) {
       });
     }
 
+    function openBatchTag() {
+      if (disposed || !selected.size) return;
+      const tags = allTags().slice(0, 10);
+      openSheet(`
+        <h2 class="sheet-title">批量加标签</h2>
+        <p class="sheet-desc">给选中的 ${selected.size} 条记录添加同一个标签。</p>
+        <div class="field"><label for="batch-tag-input">标签名称</label><input class="input" id="batch-tag-input" maxlength="12" placeholder="输入标签，如 错题" autocomplete="off" /></div>
+        ${tags.length ? `<div class="chips batch-tag-options">${tags.map((t) => `<button class="chip chip-sm" type="button" data-tag-choice="${esc(t.tag)}">#${esc(t.tag)}</button>`).join('')}</div>` : ''}
+        <div class="sheet-actions">
+          <button class="btn" type="button" data-act="cancel">取消</button>
+          <button class="btn primary" type="button" data-act="apply">应用</button>
+        </div>
+      `, (sheet) => {
+        const tagInput = sheet.querySelector('#batch-tag-input');
+        sheet.querySelectorAll('[data-tag-choice]').forEach((b) => b.addEventListener('click', () => {
+          tagInput.value = b.dataset.tagChoice;
+          tagInput.focus();
+        }));
+        sheet.querySelector('[data-act="cancel"]').addEventListener('click', closeSheet);
+        sheet.querySelector('[data-act="apply"]').addEventListener('click', () => {
+          if (disposed) return;
+          const nextTag = tagInput.value.trim().replace(/^#+/, '').trim();
+          if (!nextTag) { toast('请输入标签'); return; }
+          const changed = batchAddTag([...selected], nextTag);
+          haptic();
+          toast(changed ? `已为 ${changed} 条记录添加 #${nextTag}` : '所选记录均已包含该标签或已达上限');
+          closeSheet();
+          exitSelect();
+          paint();
+          rebuildRails();
+        });
+      });
+    }
+
     async function batchDelete() {
       const n = selected.size;
       const ok = await confirmSheet({
@@ -584,7 +635,7 @@ export function renderLog(ctx) {
     function exportCsv() {
       if (disposed) return;
       if (!total) { toast('没有可导出的记录'); return; }
-      const res = querySessions(params(0, total));
+      const res = querySessions(params(0, 0));
       if (!res.items.length) { toast('没有可导出的记录'); return; }
       const nameById = new Map(getState().subjects.map((s) => [s.id, s.name]));
       const rows = res.items.map((s) => ({ ...s, subjectName: nameById.get(s.subjectId) || '' }));
@@ -631,6 +682,10 @@ export function renderLog(ctx) {
         if (next === tag) return;
         tag = next;
         syncRail('tag');
+        paint();
+      } else if (kind === 'has-note') {
+        hasNote = !hasNote;
+        syncHasNote();
         paint();
       } else if (kind === 'log-clear') {
         clearFilters();
@@ -682,10 +737,12 @@ export function renderLog(ctx) {
     bindEvt(root.querySelector('#batch-done'), 'click', exitSelect);
     bindEvt(batchDel, 'click', batchDelete);
     bindEvt(batchSubject, 'click', openBatchSubject);
+    bindEvt(batchTag, 'click', openBatchTag);
 
     syncRange();
     syncRail('subject');
     syncRail('tag');
+    syncHasNote();
     paint();
     ctx.onLeave(() => {
       disposed = true;
